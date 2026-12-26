@@ -16,6 +16,8 @@ module hero_fsm_wang (
   input  logic                      clk,
   input  logic                      rst_n,
   input  logic                      eng_ce,
+  input  logic                      scan_en,
+  input  logic [3:0]                chk_idx,
   input  logic                      step_en,
   input  game_pkg::hero_state_t     wang,
   input  game_pkg::hero_stats_t     wang_stats,
@@ -54,11 +56,15 @@ module hero_fsm_wang (
   logic        dash_hit_vang_r;
   logic [4:0]  burn_subcnt_r; // 0..29 (0.5s period)
 
-  px_t  wx, wy, yx, yy, bx, by, vx, vy;
-  logic in_yang_dash, in_boss_dash, in_vang_dash;
-  logic in_yang_mmb;
-  logic in_yang_aa, in_boss_aa, in_vang_aa, in_t2_aa, in_t3_aa, in_nex2_aa;
+  px_t         wx, wy, yx, yy, bx, by, vx, vy;
+  px_t         chk_tx, chk_ty, chk_r;
+  logic        chk_hit_w;
+  logic [9:0]  in_mask_r;
+  logic        in_yang_dash, in_boss_dash, in_vang_dash;
+  logic        in_yang_mmb;
+  logic        in_yang_aa, in_boss_aa, in_vang_aa, in_t2_aa, in_t3_aa, in_nex2_aa;
 
+  // Single time-multiplexed in_range() comparator across 10 cycles (saves ~1,400 LUTs!)
   always_comb begin
     wx = fp_to_px(wang.x_fp);
     wy = fp_to_px(wang.y_fp);
@@ -69,16 +75,30 @@ module hero_fsm_wang (
     vx = fp_to_px(vanguard.x_fp);
     vy = fp_to_px(vanguard.y_fp);
 
-    in_yang_dash = in_range(wx, wy, yx, yy, 12'd34);
-    in_boss_dash = in_range(wx, wy, bx, by, 12'd40);
-    in_vang_dash = in_range(wx, wy, vx, vy, 12'd36);
-    in_yang_mmb  = in_range(wx, wy, yx, yy, WANG_MMB_RADIUS_PX);
-    in_yang_aa   = in_range(wx, wy, yx, yy, WANG_AA_RANGE_PX + 12'd12);
-    in_boss_aa   = in_range(wx, wy, bx, by, WANG_AA_RANGE_PX + 12'd20);
-    in_vang_aa   = in_range(wx, wy, vx, vy, WANG_AA_RANGE_PX + 12'd16);
-    in_t2_aa     = in_range(wx, wy, TOWER_X[2], TOWER_Y[2], WANG_AA_RANGE_PX + 12'd24);
-    in_t3_aa     = in_range(wx, wy, TOWER_X[3], TOWER_Y[3], WANG_AA_RANGE_PX + 12'd24);
-    in_nex2_aa   = in_range(wx, wy, NEXUS_2P_X, NEXUS_2P_Y, WANG_AA_RANGE_PX + 12'd30);
+    case (chk_idx)
+      4'd0:    begin chk_tx = yx;         chk_ty = yy;         chk_r = 12'd34; end
+      4'd1:    begin chk_tx = bx;         chk_ty = by;         chk_r = 12'd40; end
+      4'd2:    begin chk_tx = vx;         chk_ty = vy;         chk_r = 12'd36; end
+      4'd3:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_MMB_RADIUS_PX; end
+      4'd4:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_AA_RANGE_PX + 12'd12; end
+      4'd5:    begin chk_tx = bx;         chk_ty = by;         chk_r = WANG_AA_RANGE_PX + 12'd20; end
+      4'd6:    begin chk_tx = vx;         chk_ty = vy;         chk_r = WANG_AA_RANGE_PX + 12'd16; end
+      4'd7:    begin chk_tx = TOWER_X[2]; chk_ty = TOWER_Y[2]; chk_r = WANG_AA_RANGE_PX + 12'd24; end
+      4'd8:    begin chk_tx = TOWER_X[3]; chk_ty = TOWER_Y[3]; chk_r = WANG_AA_RANGE_PX + 12'd24; end
+      default: begin chk_tx = NEXUS_2P_X; chk_ty = NEXUS_2P_Y; chk_r = WANG_AA_RANGE_PX + 12'd30; end
+    endcase
+    chk_hit_w = in_range(wx, wy, chk_tx, chk_ty, chk_r);
+
+    in_yang_dash = in_mask_r[0];
+    in_boss_dash = in_mask_r[1];
+    in_vang_dash = in_mask_r[2];
+    in_yang_mmb  = in_mask_r[3];
+    in_yang_aa   = in_mask_r[4];
+    in_boss_aa   = in_mask_r[5];
+    in_vang_aa   = in_mask_r[6];
+    in_t2_aa     = in_mask_r[7];
+    in_t3_aa     = in_mask_r[8];
+    in_nex2_aa   = in_mask_r[9];
   end
 
   logic        aa_is_3rd_w;
@@ -111,6 +131,7 @@ module hero_fsm_wang (
       next_aa_hit_cnt     <= 2'd0;
       skill_anim_override <= ANIM_IDLE;
       skill_anim_valid    <= 1'b0;
+      in_mask_r           <= 10'd0;
       evt_out             <= '0;
       aoe_req             <= '0;
     end else if (eng_ce) begin
@@ -128,6 +149,10 @@ module hero_fsm_wang (
       skill_anim_valid    <= 1'b0;
       evt_out             <= '0;
       aoe_req             <= '0;
+
+      if (scan_en && chk_idx < 4'd10) begin
+        in_mask_r[chk_idx] <= chk_hit_w;
+      end
 
       if (step_en) begin
         next_aa_hit_cnt <= wang.aa_hit_cnt;

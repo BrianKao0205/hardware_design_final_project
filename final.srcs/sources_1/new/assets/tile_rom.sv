@@ -1,15 +1,16 @@
 `timescale 1ns / 1ps
-// tile_rom.sv -- 圖塊畫素 ROM：16 種圖塊 x 16x16 畫素，每畫素 12-bit RGB (4-4-4)
-// 位址 = {tile_id[3:0], y[3:0], x[3:0]}，同步讀取。
+// tile_rom.sv -- Tile pixel ROM: 16 tile IDs x 32x32 seamless pixels (RGB444)
+// Default ADDR_BITS=14 -> {tile_id[3:0], y[4:0], x[4:0]}, synchronous read.
 module tile_rom #(
-    parameter FILE = "tile_rom.mem"
+    parameter int unsigned ADDR_BITS = 14,
+    parameter string       FILE      = "tile_rom.mem"
 )(
-    input  wire        clk,
-    input  wire        en,
-    input  wire [11:0] addr,
-    output reg  [11:0] rgb
+    input  wire                 clk,
+    input  wire                 en,
+    input  wire [ADDR_BITS-1:0] addr,
+    output reg  [11:0]          rgb
 );
-    (* ram_style = "block" *) reg [11:0] mem [0:4095];
+    (* ram_style = "block" *) reg [11:0] mem [0:(1<<ADDR_BITS)-1];
     initial $readmemh(FILE, mem);
     always @(posedge clk) if (en) rgb <= mem[addr];
 endmodule

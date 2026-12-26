@@ -124,8 +124,9 @@ module tb_combat_e2e;
     u_eng.heroes[0].y_fp = px_to_fp(12'd768);
     u_eng.heroes[1].x_fp = px_to_fp(12'd560);
     u_eng.heroes[1].y_fp = px_to_fp(12'd768);
-    // Place Yang cursor ON the 112 px aim circle (West: 320 - 112 = 208, 240)
-    p2_in.cursor_x = 10'd208;
+    // Place Yang cursor ON the 112 px aim circle toward Wang on 2P's flipped screen
+    // (Wang x=500 < Yang x=560 -> Wang appears to the RIGHT on 2P's screen: 320 + 112 = 432, 240)
+    p2_in.cursor_x = 10'd432;
     p2_in.cursor_y = 9'd240;
     step_frames(1);
 

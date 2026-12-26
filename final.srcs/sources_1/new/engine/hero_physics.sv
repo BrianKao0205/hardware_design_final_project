@@ -19,10 +19,10 @@ module hero_physics (
   input  logic [4:0]              backhop_dir32,
   input  logic                    blink_pulse,
   input  logic [4:0]              blink_dir32,
-  output logic [12:0]             addr_xy,
-  output logic [12:0]             addr_xonly,
-  output logic [12:0]             addr_yonly,
-  output logic [12:0]             addr_mid,
+  output logic [14:0]             addr_xy,
+  output logic [14:0]             addr_xonly,
+  output logic [14:0]             addr_yonly,
+  output logic [14:0]             addr_mid,
   input  logic [3:0]              tile_xy,
   input  logic [3:0]              tile_xonly,
   input  logic [3:0]              tile_yonly,
@@ -174,8 +174,8 @@ module hero_physics (
       endcase
     end
 
-    // Distinct 7-bush stealth ID from T_BUSH + map quadrant
-    next_bush_id = calc_bush_id(final_tid, next_x_fp[13:TILE_SHIFT+FP_SHIFT], next_y_fp[14:TILE_SHIFT+FP_SHIFT]);
+    // Distinct 7-bush stealth ID from T_BUSH + 64x96 map quadrant (always x>>4, y>>4!)
+    next_bush_id = calc_bush_id(final_tid, next_x_fp[13:8], next_y_fp[14:8]);
 
     // Fountain heal check: either standing on T_SPRING or within 90 px of own Nexus
     if (hero_in.hero_id == HERO_WANG)

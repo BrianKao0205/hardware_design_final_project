@@ -72,11 +72,12 @@ module tb_game_engine;
       errs++;
     end
 
-    // 2. Hero movement test (1P walks North, 2P walks South for 10 frames)
+    // 2. Hero movement test (both players push UP on their own screen:
+    //    1P walks North (y decreases), 2P flipped screen walks South (y increases))
     p1_y0 = state_pkt.heroes[0].y;
     p2_y0 = state_pkt.heroes[1].y;
     p1_in.move_dy = -2'sd1;
-    p2_in.move_dy =  2'sd1;
+    p2_in.move_dy = -2'sd1;
     step_frames(10);
     p1_in.move_dy = 2'sd0;
     p2_in.move_dy = 2'sd0;

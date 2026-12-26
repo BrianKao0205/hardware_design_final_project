@@ -22,11 +22,11 @@ package game_pkg;
   localparam int unsigned VGA_W         = 640;
   localparam int unsigned VGA_H         = 480;
 
-  // TileMap configuration: 64 x 96 tiles of 16x16 px = 1024 x 1536 px
-  localparam int unsigned TILE_SIZE_PX  = 16;
-  localparam int unsigned TILE_SHIFT    = 4;
-  localparam int unsigned MAP_COLS      = 64;
-  localparam int unsigned MAP_ROWS      = 96;
+  // TileMap configuration: 128 x 192 tiles of 8x8 px = 1024 x 1536 px (2x HD grid!)
+  localparam int unsigned TILE_SIZE_PX  = 8;
+  localparam int unsigned TILE_SHIFT    = 3;
+  localparam int unsigned MAP_COLS      = 128;
+  localparam int unsigned MAP_ROWS      = 192;
   localparam int unsigned MAP_W_PX      = MAP_COLS * TILE_SIZE_PX; // 1024
   localparam int unsigned MAP_H_PX      = MAP_ROWS * TILE_SIZE_PX; // 1536
 
@@ -264,11 +264,15 @@ package game_pkg;
   localparam logic [3:0]  T_SPRING          = 4'd5;
   localparam logic [3:0]  T_STONE           = 4'd6;
   localparam logic [3:0]  T_BUSH            = 4'd7;
+  localparam logic [3:0]  T_LANE_CURB       = 4'd8;
+  localparam logic [3:0]  T_STONE_WALL      = 4'd9;
+  localparam logic [3:0]  T_BASE_INLAY      = 4'd10;
+  localparam logic [3:0]  T_SPRING_RIM      = 4'd11;
 
-  localparam logic [15:0] TILE_BLOCKED      = 16'b0000_0000_0100_0001; // T_VOID, T_STONE
-  localparam logic [15:0] TILE_BULLET_BLOCK = 16'b0000_0000_0100_0001; // T_VOID, T_STONE
+  localparam logic [15:0] TILE_BLOCKED      = 16'b0000_0010_0100_0001; // T_VOID, T_STONE, T_STONE_WALL
+  localparam logic [15:0] TILE_BULLET_BLOCK = 16'b0000_0010_0100_0001; // T_VOID, T_STONE, T_STONE_WALL
   localparam logic [15:0] TILE_BUSH_MASK    = 16'b0000_0000_1000_0000; // T_BUSH
-  localparam logic [15:0] TILE_HEAL_MASK    = 16'b0000_0000_0010_0000; // T_SPRING
+  localparam logic [15:0] TILE_HEAL_MASK    = 16'b0000_1000_0010_0000; // T_SPRING, T_SPRING_RIM
 
   // Assign distinct bush_id (1..7) when standing on T_BUSH so same-bush reveal works
   function automatic logic [2:0] calc_bush_id(input logic [3:0] tid, input logic [5:0] col, input logic [6:0] row);
