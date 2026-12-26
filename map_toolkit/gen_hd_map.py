@@ -16,9 +16,9 @@ W, H, T = 128, 192, 8       # 128*8 = 1024 px, 192*8 = 1536 px (same world size!
 H_ALLOC = 256               # 2**8 rows for hardware {row[7:0], col[6:0]}
 TEX_SZ = 32                 # 32x32 seamless RGB444 textures (4x pixels per tile pattern!)
 
-# Tile IDs (0..7 keep exact original physics semantics; 8..11 are visual accents)
+# Tile IDs (0..7 keep exact original physics semantics; 8..12 are visual accents)
 (VOID, LANE_L, LANE_R, MID, BASE, SPRING, STONE, BUSH,
- LANE_CURB, STONE_WALL, BASE_INLAY, SPRING_RIM) = range(12)
+ LANE_CURB, STONE_WALL, BASE_INLAY, SPRING_RIM, BOSS_PIT) = range(13)
 
 ASSETS_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -37,7 +37,7 @@ def clamp_rgb(r, g, b):
 def lane_r_xc_16(y16):
     yy16 = min(y16, 96.0 - y16)
     t = max(0.0, min(1.0, (yy16 - 10.0) / (47.5 - 10.0)))
-    return 44.0 + 10.0 * math.sin(math.pi / 2.0 * t)
+    return 44.0 + 5.0 * math.sin(math.pi / 2.0 * t)
 
 def build_grid():
     g = [[VOID] * W for _ in range(H)]
@@ -54,15 +54,12 @@ def build_grid():
             # Left lane (straight)
             if 6.0 <= x16 <= 14.0 and yy16 >= 6.0:
                 g[y][x] = LANE_L
-            # Right curved lane (Caesar lane) - smooth 2x curve!
-            if yy16 >= 8.0 and (xc - 4.0) <= x16 < (xc + 4.0):
+            # Right curved lane (peaks at xc=49.0 = 784 px, x in [724, 844] px)
+            if yy16 >= 8.0 and (xc - 3.75) <= x16 < (xc + 3.75):
                 g[y][x] = LANE_R
-            # Boss pit (smooth 2x circle!)
-            if (x16 - 59.0) ** 2 + (y16 - 48.0) ** 2 <= 16.0:
-                g[y][x] = LANE_R
-            # Mid hourglass corridor (smooth 2x diagonals!)
+            # Mid hourglass corridor (smooth 2x diagonals connecting left & right lanes)
             hm = 4.0 + 4.0 * abs(x16 - 32.0) / 18.0
-            if 14.0 <= x16 <= 50.0 and abs(y16 - 48.0) <= hm:
+            if 14.0 <= x16 <= 46.0 and abs(y16 - 48.0) <= hm:
                 g[y][x] = MID
             # Base oval (smooth 2x ellipse!)
             if ((x16 - 32.0) / 27.0) ** 2 + ((yy16 - 6.5) / 6.5) ** 2 <= 1.0:
@@ -70,20 +67,30 @@ def build_grid():
             # Healing spring oval (smooth 2x ellipse!)
             if ((x16 - 32.0) / 15.0) ** 2 + ((yy16 - 6.5) / 3.5) ** 2 <= 1.0:
                 g[y][x] = SPRING
+            # Outward-extending circular Caesar Pool (BOSS_PIT) branching east of right lane
+            # Gateway neck (88 px wide mouth with clear upper/lower stone jaws)
+            if 52.0 <= x16 <= 55.5 and abs(y16 - 48.0) <= 2.75:
+                g[y][x] = BOSS_PIT
+            # Circular sanctum arena: center (57.5, 48.0) = (920, 768) px, radius 4.9 = 78.4 px (dia ~157 px)
+            if (x16 - 57.5) ** 2 + (y16 - 48.0) ** 2 <= 4.9 ** 2:
+                g[y][x] = BOSS_PIT
 
     # Stone walls: keep original 16px-thick barrier (2 layers of 8px cells):
     #   inner layer facing walkable floor -> STONE (6)
     #   deeper outer layer -> STONE_WALL (9)
+    # Wraps BOTH the interior island AND the full exterior perimeter of the Caesar Pool!
     base = [row[:] for row in g]
     stone_outer = [[False] * W for _ in range(H)]
     for y in range(H):
         yy = min(y, H - 1 - y)
         y16 = (y + 0.5) / 2.0
         yy16 = (yy + 0.5) / 2.0
-        x0_16 = lane_r_xc_16(y16) - 4.0
+        x0_16 = lane_r_xc_16(y16) - 3.75
         for x in range(W):
             x16 = (x + 0.5) / 2.0
-            if base[y][x] != VOID or yy16 < 7.0 or not (14.0 <= x16 < x0_16):
+            in_island = (yy16 >= 7.0 and 14.0 <= x16 < x0_16)
+            in_pool_rim = (x16 >= 52.0 and abs(y16 - 48.0) <= 9.5)
+            if base[y][x] != VOID or not (in_island or in_pool_rim):
                 continue
             # Distance 1 from walkable (8-nbr) -> STONE front wall
             near1 = any(
@@ -98,10 +105,12 @@ def build_grid():
         yy = min(y, H - 1 - y)
         y16 = (y + 0.5) / 2.0
         yy16 = (yy + 0.5) / 2.0
-        x0_16 = lane_r_xc_16(y16) - 4.0
+        x0_16 = lane_r_xc_16(y16) - 3.75
         for x in range(W):
             x16 = (x + 0.5) / 2.0
-            if g[y][x] != VOID or yy16 < 7.0 or not (14.0 <= x16 < x0_16):
+            in_island = (yy16 >= 7.0 and 14.0 <= x16 < x0_16)
+            in_pool_rim = (x16 >= 52.0 and abs(y16 - 48.0) <= 9.5)
+            if g[y][x] != VOID or not (in_island or in_pool_rim):
                 continue
             near_stone = any(
                 inside(x + dx, y + dy) and stone_outer[y + dy][x + dx]
@@ -125,10 +134,10 @@ def build_grid():
                 if g[y][x] not in (VOID, STONE, STONE_WALL):
                     g[y][x] = tid
 
-    fill_16(6, 7, 41, 44, BUSH);  fill_16(6, 7, 51, 54, BUSH)    # Left lane x2
-    fill_16(56, 57, 40, 43, BUSH); fill_16(56, 57, 52, 55, BUSH) # Boss pit x2
-    fill_16(31, 32, 45, 50, BUSH)                                # Mid center
-    fill_16(26, 27, 46, 49, BUSH); fill_16(36, 37, 46, 49, BUSH) # Mid left/right
+    fill_16(6, 7, 41, 44, BUSH);  fill_16(6, 7, 51, 54, BUSH)    # Left lane x2 (IDs 1, 2)
+    fill_16(50, 51, 39, 42, BUSH); fill_16(50, 51, 53, 56, BUSH) # Right lane flanking Caesar Pool (IDs 6, 7)
+    fill_16(31, 32, 45, 50, BUSH)                                # Mid center (ID 4)
+    fill_16(26, 27, 46, 49, BUSH); fill_16(36, 37, 46, 49, BUSH) # Mid left/right (IDs 3, 5)
 
     # Visual accent pass (keeps physics strictly identical to parent tile!)
     snap = [row[:] for row in g]
@@ -392,8 +401,29 @@ def paint_textures():
                 rgb = (118, 214, 238)
             set_px(SPRING_RIM, x, y, rgb)
 
-    # Reserved 12..15: dark slate
-    for tid in range(12, 16):
+    # 12: BOSS_PIT — dark amethyst-charcoal sanctum stone with subtle purple rune seams
+    n12 = make_noise(129, 9)
+    for y in range(32):
+        row = y // 8
+        off = 8 if (row % 2 == 1) else 0
+        ly = y % 8
+        for x in range(32):
+            lx = (x + off) % 16
+            brick_id = (row * 5 + ((x + off) // 16) * 7) % 4
+            tint = (-5, 0, 5, -2)[brick_id]
+            base = (76 + tint + n12[y][x] * 0.8, 62 + tint + n12[y][x] * 0.7, 102 + tint + n12[y][x])
+            if ly == 0 or lx == 0:
+                base = (42, 34, 60)
+            elif ly == 1 or lx == 1:
+                base = (base[0] + 10, base[1] + 8, base[2] + 16)
+            elif (x % 16 == 8 and y % 16 in (6, 7, 8, 9)) or (y % 16 == 8 and x % 16 in (6, 7, 8, 9)):
+                base = (138, 96, 192)  # subtle glowing rune cross motif
+            elif ((x + y) % 16 == 0 and (x % 8 == 4)):
+                base = (122, 82, 174)
+            set_px(BOSS_PIT, x, y, clamp_rgb(*base))
+
+    # Reserved 13..15: dark slate
+    for tid in range(13, 16):
         for y in range(32):
             for x in range(32):
                 set_px(tid, x, y, (34, 34, 51))
@@ -405,16 +435,16 @@ def verify_anchors(g):
     checks = [
         ("HERO_1P_SPAWN", 512, 1368), ("HERO_2P_SPAWN", 512, 168),
         ("NEXUS_1P", 512, 1432), ("NEXUS_2P", 512, 104),
-        ("TOWER_0", 160, 984), ("TOWER_1", 832, 984),
-        ("TOWER_2", 160, 552), ("TOWER_3", 832, 552),
-        ("BOSS", 944, 768), ("VANG_1P", 728, 1352), ("VANG_2P", 728, 184),
+        ("TOWER_0", 160, 984), ("TOWER_1", 776, 984),
+        ("TOWER_2", 160, 552), ("TOWER_3", 776, 552),
+        ("BOSS", 920, 768), ("VANG_1P", 728, 1352), ("VANG_2P", 728, 184),
         ("MEDPACK_0", 128, 768), ("MEDPACK_1", 512, 768),
     ]
     # Lane waypoints from lane_unit_ctrl.sv & boss_vanguard_ctrl.sv
     for y in (1160, 984, 768, 552, 328, 200, 104, 1352, 1432):
         checks.append((f"WP_L_{y}", 160, y))
-    for (x, y) in [(736,1288),(784,1160),(848,984),(856,768),(848,552),(784,360),(728,104),
-                   (736,264),(784,360),(848,552),(856,768),(848,984),(784,1160),(728,1432)]:
+    for (x, y) in [(728,1288),(752,1160),(776,984),(784,768),(776,552),(752,360),(728,104),
+                   (728,264),(752,360),(776,552),(784,768),(776,984),(752,1160),(728,1432)]:
         checks.append((f"WP_R_{x}_{y}", x, y))
 
     bad = []
@@ -425,7 +455,16 @@ def verify_anchors(g):
             bad.append((name, px, py, col, row, tid))
     if bad:
         raise RuntimeError(f"BLOCKED anchors detected: {bad}")
-    print(f"[OK] All {len(checks)} anchors & lane waypoints are walkable!")
+
+    # Verify Caesar Pool 40px interior is all walkable BOSS_PIT & back wall is solid stone
+    for name, px, py in [("PIT_W", 880, 768), ("PIT_E", 960, 768), ("PIT_N", 920, 728), ("PIT_S", 920, 808), ("PIT_C", 920, 768)]:
+        tid = g[py // T][px // T]
+        if tid != BOSS_PIT:
+            raise RuntimeError(f"Caesar pool interior {name} ({px},{py}) expected BOSS_PIT({BOSS_PIT}), got {tid}")
+    back_tid = g[768 // T][1008 // T]
+    if back_tid not in (STONE, STONE_WALL):
+        raise RuntimeError(f"Caesar pool back wall (1008,768) expected STONE/STONE_WALL, got {back_tid}")
+    print(f"[OK] All {len(checks)} anchors & lane waypoints + Caesar Pool interior/wall verified!")
 
     # Verify bush count & IDs
     bushes = set()
@@ -483,6 +522,7 @@ localparam [3:0] T_LANE_CURB  = 4'd8;
 localparam [3:0] T_STONE_WALL = 4'd9;
 localparam [3:0] T_BASE_INLAY = 4'd10;
 localparam [3:0] T_SPRING_RIM = 4'd11;
+localparam [3:0] T_BOSS_PIT   = 4'd12;
 
 localparam [15:0] TILE_BLOCKED      = 16'b0000_0010_0100_0001; // 0, 6, 9
 localparam [15:0] TILE_BULLET_BLOCK = 16'b0000_0010_0100_0001; // 0, 6, 9

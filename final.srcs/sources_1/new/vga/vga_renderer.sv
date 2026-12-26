@@ -1322,6 +1322,7 @@ module vga_renderer #(
             T_BASE_INLAY:              hud_rgb_c = mm_vis_c ? 12'h996 : 12'h332;
             T_SPRING, T_SPRING_RIM:    hud_rgb_c = mm_vis_c ? 12'h49C : 12'h246;
             T_BUSH:                    hud_rgb_c = mm_vis_c ? 12'h3B4 : 12'h142;
+            T_BOSS_PIT:                hud_rgb_c = mm_vis_c ? 12'h648 : 12'h213;
             T_STONE, T_STONE_WALL:     hud_rgb_c = mm_vis_c ? 12'h456 : 12'h223;
             default:                   hud_rgb_c = mm_vis_c ? 12'h233 : 12'h112;
           endcase

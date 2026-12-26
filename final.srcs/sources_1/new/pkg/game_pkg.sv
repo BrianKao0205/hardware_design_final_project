@@ -244,11 +244,11 @@ package game_pkg;
   localparam px_t HERO_2P_SPAWN_Y = 12'd168;
 
   // 4 Towers (高為元): [0]=1P Left, [1]=1P Right, [2]=2P Left, [3]=2P Right
-  localparam px_t TOWER_X [NUM_TOWERS] = '{12'd160, 12'd832, 12'd160, 12'd832};
+  localparam px_t TOWER_X [NUM_TOWERS] = '{12'd160, 12'd776, 12'd160, 12'd776};
   localparam px_t TOWER_Y [NUM_TOWERS] = '{12'd984, 12'd984, 12'd552, 12'd552};
 
-  // dyy Boss spawn pocket (outside right curved lane, from map_params.svh)
-  localparam px_t BOSS_SPAWN_X    = 12'd944;
+  // dyy Boss spawn pocket (center of outward-extending circular Caesar Pool)
+  localparam px_t BOSS_SPAWN_X    = 12'd920;
   localparam px_t BOSS_SPAWN_Y    = 12'd768;
 
   // 2 Medpacks (草叢補包): [0]=Left lane bush area, [1]=Mid corridor center bush
@@ -268,6 +268,7 @@ package game_pkg;
   localparam logic [3:0]  T_STONE_WALL      = 4'd9;
   localparam logic [3:0]  T_BASE_INLAY      = 4'd10;
   localparam logic [3:0]  T_SPRING_RIM      = 4'd11;
+  localparam logic [3:0]  T_BOSS_PIT        = 4'd12;
 
   localparam logic [15:0] TILE_BLOCKED      = 16'b0000_0010_0100_0001; // T_VOID, T_STONE, T_STONE_WALL
   localparam logic [15:0] TILE_BULLET_BLOCK = 16'b0000_0010_0100_0001; // T_VOID, T_STONE, T_STONE_WALL

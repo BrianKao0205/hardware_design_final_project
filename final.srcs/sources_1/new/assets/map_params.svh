@@ -22,6 +22,7 @@ localparam [3:0] T_LANE_CURB  = 4'd8;
 localparam [3:0] T_STONE_WALL = 4'd9;
 localparam [3:0] T_BASE_INLAY = 4'd10;
 localparam [3:0] T_SPRING_RIM = 4'd11;
+localparam [3:0] T_BOSS_PIT   = 4'd12;
 
 localparam [15:0] TILE_BLOCKED      = 16'b0000_0010_0100_0001; // 0, 6, 9
 localparam [15:0] TILE_BULLET_BLOCK = 16'b0000_0010_0100_0001; // 0, 6, 9

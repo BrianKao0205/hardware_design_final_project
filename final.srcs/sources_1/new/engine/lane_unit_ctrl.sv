@@ -58,23 +58,23 @@ module lane_unit_ctrl (
     end else begin
       if (team == TEAM_1P) begin
         case (idx)
-          3'd0:    return 12'd736;
-          3'd1:    return 12'd784;
-          3'd2:    return 12'd848;
-          3'd3:    return 12'd856;
-          3'd4:    return 12'd848;
-          3'd5:    return 12'd784;
+          3'd0:    return 12'd728;
+          3'd1:    return 12'd752;
+          3'd2:    return 12'd776;
+          3'd3:    return 12'd784;
+          3'd4:    return 12'd776;
+          3'd5:    return 12'd752;
           3'd6:    return 12'd728;
           default: return NEXUS_2P_X;
         endcase
       end else begin
         case (idx)
-          3'd0:    return 12'd736;
-          3'd1:    return 12'd784;
-          3'd2:    return 12'd848;
-          3'd3:    return 12'd856;
-          3'd4:    return 12'd848;
-          3'd5:    return 12'd784;
+          3'd0:    return 12'd728;
+          3'd1:    return 12'd752;
+          3'd2:    return 12'd776;
+          3'd3:    return 12'd784;
+          3'd4:    return 12'd776;
+          3'd5:    return 12'd752;
           3'd6:    return 12'd728;
           default: return NEXUS_1P_X;
         endcase

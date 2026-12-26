@@ -77,12 +77,12 @@ module boss_vanguard_ctrl (
   // 2. dyy Vanguard AI (Follows exact curved Right Lane centerline into enemy base!)
   function automatic px_t rlane_x(input team_e team, input logic [2:0] idx);
     case (idx)
-      3'd0:    return 12'd736;
-      3'd1:    return 12'd784;
-      3'd2:    return 12'd848;
-      3'd3:    return 12'd856;
-      3'd4:    return 12'd848;
-      3'd5:    return 12'd784;
+      3'd0:    return 12'd728;
+      3'd1:    return 12'd752;
+      3'd2:    return 12'd776;
+      3'd3:    return 12'd784;
+      3'd4:    return 12'd776;
+      3'd5:    return 12'd752;
       3'd6:    return 12'd728;
       default: return (team == TEAM_1P) ? NEXUS_2P_X : NEXUS_1P_X;
     endcase
