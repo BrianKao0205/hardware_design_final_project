@@ -232,10 +232,147 @@ module vga_renderer #(
   );
 
   // --------------------------------------------------------------------------
+  // Stage 0: Intro Comic Cutscene, Tutorial Cards & Evangelion Text ROM (S0->S3)
+  // --------------------------------------------------------------------------
+  logic [11:0] intro_tick_s0;
+  logic [6:0]  spawn_cnt_s0;
+  logic        intro_ui_s0, spawn_flash_s0;
+  logic        self_skip_s0, self_done_s0, opp_done_s0, in_comic_s0;
+  logic [2:0]  self_tut_s0;
+  logic [1:0]  comic_scene_s0;
+  logic [2:0]  it_page_s0, it_row_s0;
+  logic [4:0]  it_col_s0, it_gy_s0;
+  logic [3:0]  it_gx_s0;
+  logic        it_en_s0, it_wait_ov_s0;
+  logic [1:0]  it_wait_idx_s0;
+  logic [11:0] it_fg_s0;
+  logic [9:0]  it_dx_c, it_dy_c;
+
+  always_comb begin
+    intro_tick_s0  = state.game_sec;
+    spawn_cnt_s0   = state.boss.respawn_sec;
+    intro_ui_s0    = (state.phase == PHASE_WAIT) && (spawn_cnt_s0 == 7'd0);
+    spawn_flash_s0 = (state.phase == PHASE_WAIT) && (spawn_cnt_s0 != 7'd0);
+    self_skip_s0   = state.heroes[VIEWER_IDX].respawn_sec[4];
+    self_done_s0   = state.heroes[VIEWER_IDX].respawn_sec[3];
+    self_tut_s0    = state.heroes[VIEWER_IDX].respawn_sec[2:0];
+    opp_done_s0    = state.heroes[ENEMY_IDX].respawn_sec[3];
+    in_comic_s0    = !self_skip_s0 && (intro_tick_s0 < 12'd960);
+    comic_scene_s0 = (intro_tick_s0 < 12'd240) ? 2'd0 :
+                     (intro_tick_s0 < 12'd480) ? 2'd1 :
+                     (intro_tick_s0 < 12'd720) ? 2'd2 : 2'd3;
+    it_page_s0     = in_comic_s0 ? {1'b0, comic_scene_s0} : {1'b1, self_tut_s0[1:0]};
+
+    it_en_s0       = 1'b0;
+    it_row_s0      = 3'd0;
+    it_col_s0      = 5'd0;
+    it_gx_s0       = 4'd0;
+    it_gy_s0       = 5'd0;
+    it_wait_ov_s0  = 1'b0;
+    it_wait_idx_s0 = 2'd0;
+    it_fg_s0       = 12'hFFF;
+    it_dx_c        = 10'd0;
+    it_dy_c        = 10'd0;
+
+    if (intro_ui_s0) begin
+      // 1. Giant 2x Evangelion Title (row 0, 16 chars x 32x36 px -> x=64..575, y=20..55)
+      if (h_cnt >= 10'd64 && h_cnt < 10'd576 && v_cnt >= 10'd20 && v_cnt < 10'd56) begin
+        it_dx_c   = h_cnt - 10'd64;
+        it_dy_c   = v_cnt - 10'd20;
+        it_en_s0  = 1'b1;
+        it_row_s0 = 3'd0;
+        it_col_s0 = {1'b0, it_dx_c[8:5]};
+        it_gx_s0  = it_dx_c[4:1];
+        it_gy_s0  = it_dy_c[5:1];
+        if (in_comic_s0) begin
+          unique case (comic_scene_s0)
+            2'd0:    it_fg_s0 = 12'hFFF;
+            2'd1:    it_fg_s0 = 12'hF64;
+            2'd2:    it_fg_s0 = 12'hFD3;
+            default: it_fg_s0 = 12'hF54;
+          endcase
+        end else begin
+          unique case (self_tut_s0[1:0])
+            2'd0:    it_fg_s0 = 12'h6EF;
+            2'd1:    it_fg_s0 = 12'hFD4;
+            2'd2:    it_fg_s0 = 12'hF79;
+            default: it_fg_s0 = 12'h5F9;
+          endcase
+        end
+      end else if (in_comic_s0 && h_cnt >= 10'd80 && h_cnt < 10'd560 && v_cnt >= 10'd344 && v_cnt < 10'd410) begin
+        // 2. Comic Narration (3 rows x 30 cols, 24 px pitch inside y=338..424)
+        it_dx_c = h_cnt - 10'd80;
+        if (v_cnt < 10'd362) begin
+          it_en_s0 = 1'b1; it_row_s0 = 3'd1; it_col_s0 = it_dx_c[8:4]; it_gx_s0 = it_dx_c[3:0]; it_gy_s0 = v_cnt - 10'd344; it_fg_s0 = 12'hFFE;
+        end else if (v_cnt >= 10'd368 && v_cnt < 10'd386) begin
+          it_en_s0 = 1'b1; it_row_s0 = 3'd2; it_col_s0 = it_dx_c[8:4]; it_gx_s0 = it_dx_c[3:0]; it_gy_s0 = v_cnt - 10'd368; it_fg_s0 = 12'hFFE;
+        end else if (v_cnt >= 10'd392 && v_cnt < 10'd410) begin
+          it_en_s0 = 1'b1; it_row_s0 = 3'd3; it_col_s0 = it_dx_c[8:4]; it_gx_s0 = it_dx_c[3:0]; it_gy_s0 = v_cnt - 10'd392; it_fg_s0 = 12'hFC5;
+        end
+      end else if (!in_comic_s0 && h_cnt >= 10'd28 && h_cnt < 10'd444 && v_cnt >= 10'd98 && v_cnt < 10'd322) begin
+        // 3. Tutorial Card Bullets (7 rows x 26 cols, 32 px pitch -> pure >>5!)
+        it_dx_c = h_cnt - 10'd28;
+        it_dy_c = v_cnt - 10'd98;
+        if (it_dy_c[4:0] < 5'd18) begin
+          it_en_s0  = 1'b1;
+          it_row_s0 = it_dy_c[7:5] + 3'd1;
+          it_col_s0 = it_dx_c[8:4];
+          it_gx_s0  = it_dx_c[3:0];
+          it_gy_s0  = it_dy_c[4:0];
+          it_fg_s0  = (it_dy_c[7:5] == 3'd0) ? 12'hFC5 : 12'hEEF;
+        end
+      end else if (h_cnt >= 10'd514 && h_cnt < 10'd610 && v_cnt >= 10'd441 && v_cnt < 10'd459) begin
+        // 4. Bottom-right button label (row 7, cols 26..31)
+        it_dx_c   = h_cnt - 10'd514;
+        it_dy_c   = v_cnt - 10'd441;
+        it_row_s0 = 3'd7;
+        it_col_s0 = 5'd26 + {2'd0, it_dx_c[6:4]};
+        it_gx_s0  = it_dx_c[3:0];
+        it_gy_s0  = it_dy_c[4:0];
+        if (!in_comic_s0 && self_done_s0) begin
+          if (it_dx_c[6:4] < 3'd4) begin
+            it_en_s0       = 1'b1;
+            it_wait_ov_s0  = 1'b1;
+            it_wait_idx_s0 = it_dx_c[5:4];
+            it_fg_s0       = 12'h6FB;
+          end
+        end else begin
+          it_en_s0 = 1'b1;
+          it_fg_s0 = in_comic_s0 ? 12'hFD4 : ((self_tut_s0[1:0] == 2'd3) ? 12'hFF5 : 12'h7EF);
+        end
+      end
+    end
+  end
+
+  logic        it_op_s3;
+  logic [11:0] it_rgb_s3;
+
+  intro_text_rom u_intro_txt (
+    .clk               (clk),
+    .en                (pix_en),
+    .page_en           (it_en_s0),
+    .page_id           (it_page_s0),
+    .cell_row          (it_row_s0),
+    .cell_col          (it_col_s0),
+    .gly_x             (it_gx_s0),
+    .gly_y             (it_gy_s0),
+    .use_wait_override (it_wait_ov_s0),
+    .wait_char_idx     (it_wait_idx_s0),
+    .fg_rgb_in         (it_fg_s0),
+    .opaque_s3         (it_op_s3),
+    .rgb_s3            (it_rgb_s3)
+  );
+
+  // --------------------------------------------------------------------------
   // Stage 1 (pix_en): Latch World & Screen Coordinates + Single Shared VBlank calc_ratio_q4
   // --------------------------------------------------------------------------
   px_t        wx_s1, wy_s1;
   logic [9:0] hc_s1, vc_s1;
+  logic       intro_ui_s1, spawn_flash_s1, in_comic_s1, self_done_s1, opp_done_s1;
+  logic [1:0] comic_scene_s1;
+  logic [2:0] self_tut_s1;
+  logic [11:0] intro_tick_s1;
+  logic [6:0] spawn_cnt_s1;
   logic [3:0] h_hp_q4_r [NUM_HEROES];
   logic [3:0] t_hp_q4_r [NUM_TOWERS];
   logic [3:0] n_hp_q4_r [NUM_NEXUS];
@@ -274,6 +411,15 @@ module vga_renderer #(
       wy_s1 <= 12'd0;
       hc_s1 <= 10'd0;
       vc_s1 <= 10'd0;
+      intro_ui_s1    <= 1'b0;
+      spawn_flash_s1 <= 1'b0;
+      in_comic_s1    <= 1'b0;
+      self_done_s1   <= 1'b0;
+      opp_done_s1    <= 1'b0;
+      comic_scene_s1 <= 2'd0;
+      self_tut_s1    <= 3'd0;
+      intro_tick_s1  <= 12'd0;
+      spawn_cnt_s1   <= 7'd0;
       h_hp_q4_r[0] <= 4'd15; h_hp_q4_r[1] <= 4'd15;
       t_hp_q4_r[0] <= 4'd15; t_hp_q4_r[1] <= 4'd15;
       t_hp_q4_r[2] <= 4'd15; t_hp_q4_r[3] <= 4'd15;
@@ -287,6 +433,15 @@ module vga_renderer #(
       wy_s1 <= {1'b0, cam_y} + {2'b0, v_cnt};
       hc_s1 <= h_cnt;
       vc_s1 <= v_cnt;
+      intro_ui_s1    <= intro_ui_s0;
+      spawn_flash_s1 <= spawn_flash_s0;
+      in_comic_s1    <= in_comic_s0;
+      self_done_s1   <= self_done_s0;
+      opp_done_s1    <= opp_done_s0;
+      comic_scene_s1 <= comic_scene_s0;
+      self_tut_s1    <= self_tut_s0;
+      intro_tick_s1  <= intro_tick_s0;
+      spawn_cnt_s1   <= spawn_cnt_s0;
 
       if (h_cnt == 10'd0) begin
         if (v_cnt == 10'd480) begin
@@ -1175,8 +1330,8 @@ module vga_renderer #(
           nex_rx_c   = wx_s1 + 12'd64 - nx_v; // 0..127
           nex_ry_c   = wy_s1 + 12'd64 - ny_v; // 0..127
           spr_hit_c  = 1'b1;
-          spr_mode_c = 2'd0;
-          spr_slot_c = ((state.nexus_hp[n] <= 12'd750) ? 5'd26 : 5'd22) + {3'd0, nex_ry_c[6], nex_rx_c[6]};
+          spr_mode_c = 2'd3; // 128x128 4-bit Nexus Opt 3
+          spr_slot_c = {2'd0, (state.nexus_hp[n] <= 12'd750), nex_ry_c[6], nex_rx_c[6]};
           spr_pal_c  = 3'd4;
           spr_tint_c = 2'd0;
           spr_px_x_c = nex_rx_c[5:0];
@@ -1526,10 +1681,337 @@ module vga_renderer #(
     end
   end
 
-  // Register Stage 2 results (aligned with u_spr_rom Stage A S1->S2)
+  // --------------------------------------------------------------------------
+  // Stage 1b: Evangelion Comic Stage & Tutorial Card Sprite / Frame Generator
+  // (Active solely when intro_ui_s1 == 1; 0 impact on live gameplay rendering!)
+  // --------------------------------------------------------------------------
+  logic        i_spr_hit_c;
+  logic [1:0]  i_spr_mode_c;
+  logic [4:0]  i_spr_slot_c;
+  logic [2:0]  i_spr_pal_c;
+  logic [5:0]  i_spr_px_c, i_spr_py_c;
+  logic [11:0] i_bg_rgb_c;
+  logic        i_hover_r_c, i_hover_l_c;
+  logic [7:0]  i_sc_t_c;
+  logic [9:0]  i_wx_off_c, i_yx_off_c, i_w_x0_c, i_y_x0_c, i_ldx_c, i_ldy_c, i_ady_c;
+  logic [9:0]  i_prog_w_c, i_diag_c;
+  logic [1:0]  i_anim_col_c;
+  logic [12:0] i_sp_ring_d1_c, i_sp_ring_d2_c;
+  logic [11:0] i_sp_r_rad_c;
+
+  always_comb begin
+    i_spr_hit_c  = 1'b0;
+    i_spr_mode_c = 2'd0;
+    i_spr_slot_c = 5'd0;
+    i_spr_pal_c  = 3'd0;
+    i_spr_px_c   = 6'd0;
+    i_spr_py_c   = 6'd0;
+    i_bg_rgb_c   = 12'h000;
+    i_wx_off_c   = 10'd0;
+    i_yx_off_c   = 10'd0;
+    i_w_x0_c     = 10'd76;
+    i_y_x0_c     = 10'd436;
+    i_ldx_c      = 10'd0;
+    i_ldy_c      = 10'd0;
+    i_ady_c      = 10'd0;
+    i_diag_c     = hc_s1 + vc_s1;
+    i_anim_col_c = (intro_tick_s1[4:3] == 2'd0) ? 2'd1 : (intro_tick_s1[4:3] == 2'd2) ? 2'd2 : 2'd0;
+    // Exact frame-in-scene (0..239) for slide-in animations
+    if (comic_scene_s1 == 2'd0)      i_sc_t_c = intro_tick_s1[7:0];
+    else if (comic_scene_s1 == 2'd1) i_sc_t_c = intro_tick_s1 - 12'd240;
+    else if (comic_scene_s1 == 2'd2) i_sc_t_c = intro_tick_s1 - 12'd480;
+    else                             i_sc_t_c = intro_tick_s1 - 12'd720;
+
+    i_hover_r_c  = (in_comic_s1 ? (cursor_x >= 10'd500) : (cursor_x >= 10'd468)) &&
+                   (cursor_x <= 10'd624) && (cursor_y >= 9'd432) && (cursor_y <= 9'd468);
+    i_hover_l_c  = (!in_comic_s1 && self_tut_s1 > 3'd0) &&
+                   (cursor_x >= 10'd28 && cursor_x <= 10'd148 && cursor_y >= 9'd432 && cursor_y <= 9'd468);
+
+    // 960 -> ~600 px progress bar (5*t >> 3 = 0.625*t -> exact 600 at t=960!)
+    i_prog_w_c   = ({2'b0, intro_tick_s1[9:0]} + {intro_tick_s1[9:0], 2'b0}) >> 3;
+    if (i_prog_w_c > 10'd592) i_prog_w_c = 10'd592;
+
+    if (intro_ui_s1) begin
+      // Top & bottom Evangelion NERV diagonal amber/black hazard bars
+      if (vc_s1 < 10'd8 || vc_s1 >= 10'd472) begin
+        i_bg_rgb_c = (((hc_s1 + vc_s1) & 10'd16) != 10'd0) ? 12'hE91 : 12'h111;
+      end else if (in_comic_s1) begin
+        // --- Comic Auto-Play Mode (Pages 0..3) ---
+        i_bg_rgb_c = 12'h001;
+        // Comic stage outer border (x=24..615, y=66..330)
+        if (hc_s1 >= 10'd22 && hc_s1 <= 10'd617 && vc_s1 >= 10'd64 && vc_s1 <= 10'd332) begin
+          if (hc_s1 < 10'd25 || hc_s1 > 10'd614 || vc_s1 < 10'd67 || vc_s1 > 10'd329) begin
+            i_bg_rgb_c = (comic_scene_s1 == 2'd1 || comic_scene_s1 == 2'd2) ? 12'hF43 : 12'hEEE;
+          end else begin
+            // Dramatic Manga backdrop + diagonal speedlines inside stage
+            unique case (comic_scene_s1)
+              2'd0:    i_bg_rgb_c = (((i_diag_c + {4'd0, intro_tick_s1[5:0]}) & 10'd31) < 10'd4) ? 12'h412 : 12'h101;
+              2'd1:    i_bg_rgb_c = (hc_s1[3] ^ vc_s1[3]) ? 12'h211 : 12'h100;
+              2'd2:    i_bg_rgb_c = (hc_s1 < 10'd319) ? ((((hc_s1 - vc_s1 + {4'd0, intro_tick_s1[5:0]}) & 10'd15) < 10'd3) ? 12'h136 : 12'h012) :
+                                    (hc_s1 > 10'd321) ? ((((hc_s1 + vc_s1 - {4'd0, intro_tick_s1[5:0]}) & 10'd15) < 10'd3) ? 12'h612 : 12'h201) : 12'hFF8;
+              default: i_bg_rgb_c = (((i_diag_c - {4'd0, intro_tick_s1[5:0]}) & 10'd31) < 10'd4) ? 12'h321 : 12'h112;
+            endcase
+
+            // Comic stage live sprites
+            if (comic_scene_s1 == 2'd0) begin
+              // Giant 2x Critical Nexus (256x256 @ x=192..447, y=70..325)
+              if (hc_s1 >= 10'd192 && hc_s1 < 10'd448 && vc_s1 >= 10'd70 && vc_s1 < 10'd326) begin
+                i_ldx_c = hc_s1 - 10'd192; i_ldy_c = vc_s1 - 10'd70;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                i_spr_slot_c = {2'd0, 1'b1, i_ldy_c[7], i_ldx_c[7]};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              // Left: 2x Kao Tower (128x128 @ x=40..167, y=134..261)
+              end else if (hc_s1 >= 10'd40 && hc_s1 < 10'd168 && vc_s1 >= 10'd134 && vc_s1 < 10'd262) begin
+                i_ldx_c = hc_s1 - 10'd40; i_ldy_c = vc_s1 - 10'd134;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd2;
+                i_spr_slot_c = intro_tick_s1[4] ? 5'd19 : 5'd18;
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              // Right: 2x Calculus Boss (128x128 @ x=472..599, y=134..261)
+              end else if (hc_s1 >= 10'd472 && hc_s1 < 10'd600 && vc_s1 >= 10'd134 && vc_s1 < 10'd262) begin
+                i_ldx_c = hc_s1 - 10'd472; i_ldy_c = vc_s1 - 10'd134;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd3;
+                i_spr_slot_c = intro_tick_s1[5] ? 5'd21 : 5'd20;
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end
+            end else if (comic_scene_s1 == 2'd1) begin
+              // Scene 1: Real Handover Photo (96x64 @ 4x = 384x256, x=128..511, y=70..325!)
+              if (hc_s1 >= 10'd126 && hc_s1 <= 10'd513 && vc_s1 >= 10'd68 && vc_s1 <= 10'd327) begin
+                if (hc_s1 < 10'd128 || hc_s1 > 10'd511 || vc_s1 < 10'd70 || vc_s1 > 10'd325) begin
+                  i_bg_rgb_c = 12'hFD4; // Gold picture frame
+                end else begin
+                  i_ldx_c = hc_s1 - 10'd128; i_ldy_c = vc_s1 - 10'd70;
+                  i_spr_hit_c  = 1'b1;
+                  i_spr_mode_c = 2'd3;
+                  i_spr_pal_c  = 3'd5;
+                  i_spr_slot_c = {4'd0, i_ldx_c[8]}; // ph_x[6] = (dx>>2)[6]
+                  i_spr_px_c   = i_ldx_c[7:2];
+                  i_spr_py_c   = i_ldy_c[7:2];
+                end
+              end
+              // Animated NERV red alert side accents
+              if (((hc_s1 >= 10'd48 && hc_s1 < 10'd104) || (hc_s1 >= 10'd536 && hc_s1 < 10'd592)) &&
+                  vc_s1 >= 10'd90 && vc_s1 < 10'd306 && (vc_s1[4] ^ intro_tick_s1[4])) begin
+                i_bg_rgb_c = 12'h911;
+              end
+            end else if (comic_scene_s1 == 2'd2) begin
+              // Scene 2: Animated Wang (left) vs Yang v3 (right, mirrored!) + Critical Nexus
+              i_w_x0_c = (i_sc_t_c < 8'd24) ? (10'd76 - {2'd0, (8'd24 - i_sc_t_c)}) : 10'd76;
+              i_y_x0_c = (i_sc_t_c < 8'd24) ? (10'd436 + {2'd0, (8'd24 - i_sc_t_c)}) : 10'd436;
+              if (hc_s1 >= i_w_x0_c && hc_s1 < i_w_x0_c + 10'd128 && vc_s1 >= 10'd136 && vc_s1 < 10'd264) begin
+                i_ldx_c = hc_s1 - i_w_x0_c; i_ldy_c = vc_s1 - 10'd136;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd0;
+                i_spr_slot_c = 5'd6 + {3'd0, i_anim_col_c};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end else if (hc_s1 >= i_y_x0_c && hc_s1 < i_y_x0_c + 10'd128 && vc_s1 >= 10'd136 && vc_s1 < 10'd264) begin
+                i_ldx_c = hc_s1 - i_y_x0_c; i_ldy_c = vc_s1 - 10'd136;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd1;
+                i_spr_slot_c = 5'd15 + {3'd0, i_anim_col_c};
+                i_spr_px_c = 6'd63 - i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1]; // Mirror facing West
+              end else if (hc_s1 >= 10'd256 && hc_s1 < 10'd384 && vc_s1 >= 10'd136 && vc_s1 < 10'd264) begin
+                i_ldx_c = hc_s1 - 10'd256; i_ldy_c = vc_s1 - 10'd136;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                i_spr_slot_c = {2'd0, 1'b1, i_ldy_c[6], i_ldx_c[6]};
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end
+            end else begin
+              // Scene 3: Full Cast Lineup (Nexus + Wang + Yang + Kao + Boss + WCY/HWK minions)
+              if (hc_s1 >= 10'd116 && hc_s1 < 10'd244 && vc_s1 >= 10'd120 && vc_s1 < 10'd248) begin
+                i_ldx_c = hc_s1 - 10'd116; i_ldy_c = vc_s1 - 10'd120;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd0;
+                i_spr_slot_c = {3'd0, i_anim_col_c};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end else if (hc_s1 >= 10'd396 && hc_s1 < 10'd524 && vc_s1 >= 10'd120 && vc_s1 < 10'd248) begin
+                i_ldx_c = hc_s1 - 10'd396; i_ldy_c = vc_s1 - 10'd120;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd1;
+                i_spr_slot_c = 5'd9 + {3'd0, i_anim_col_c};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end else if (hc_s1 >= 10'd256 && hc_s1 < 10'd384 && vc_s1 >= 10'd104 && vc_s1 < 10'd232) begin
+                i_ldx_c = hc_s1 - 10'd256; i_ldy_c = vc_s1 - 10'd104;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                i_spr_slot_c = {2'd0, 1'b0, i_ldy_c[6], i_ldx_c[6]};
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end else if (hc_s1 >= 10'd40 && hc_s1 < 10'd104 && vc_s1 >= 10'd184 && vc_s1 < 10'd248) begin
+                i_ldx_c = hc_s1 - 10'd40; i_ldy_c = vc_s1 - 10'd184;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd2;
+                i_spr_slot_c = intro_tick_s1[4] ? 5'd19 : 5'd18;
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end else if (hc_s1 >= 10'd536 && hc_s1 < 10'd600 && vc_s1 >= 10'd184 && vc_s1 < 10'd248) begin
+                i_ldx_c = hc_s1 - 10'd536; i_ldy_c = vc_s1 - 10'd184;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd3;
+                i_spr_slot_c = intro_tick_s1[4] ? 5'd21 : 5'd20;
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end else if (hc_s1 >= 10'd176 && hc_s1 < 10'd240 && vc_s1 >= 10'd252 && vc_s1 < 10'd316) begin
+                i_ldx_c = hc_s1 - 10'd176; i_ldy_c = vc_s1 - 10'd252;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                i_spr_slot_c = {4'd0, intro_tick_s1[3]};
+                i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+              end else if (hc_s1 >= 10'd400 && hc_s1 < 10'd464 && vc_s1 >= 10'd252 && vc_s1 < 10'd316) begin
+                i_ldx_c = hc_s1 - 10'd400; i_ldy_c = vc_s1 - 10'd252;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                i_spr_slot_c = {2'd0, 1'b1, 1'b0, intro_tick_s1[3]};
+                i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+              end
+            end
+          end
+        end else if (hc_s1 >= 10'd22 && hc_s1 <= 10'd617 && vc_s1 >= 10'd338 && vc_s1 <= 10'd420) begin
+          // Comic caption box
+          if (hc_s1 < 10'd24 || hc_s1 > 10'd615 || vc_s1 < 10'd340 || vc_s1 > 10'd418)
+            i_bg_rgb_c = 12'hE91;
+          else
+            i_bg_rgb_c = 12'h112;
+        end else if (hc_s1 >= 10'd24 && hc_s1 < 10'd616 && vc_s1 >= 10'd423 && vc_s1 < 10'd427) begin
+          // Auto-play progress bar
+          i_bg_rgb_c = ((hc_s1 - 10'd24) < i_prog_w_c) ? 12'h4EB : 12'h223;
+        end else if (hc_s1 >= 10'd500 && hc_s1 <= 10'd624 && vc_s1 >= 10'd432 && vc_s1 <= 10'd468) begin
+          // Bottom-right [ SKIP >> ] button
+          if (hc_s1 < 10'd502 || hc_s1 > 10'd622 || vc_s1 < 10'd434 || vc_s1 > 10'd466)
+            i_bg_rgb_c = i_hover_r_c ? 12'hFFF : 12'hFA2;
+          else
+            i_bg_rgb_c = i_hover_r_c ? 12'h641 : 12'h320;
+        end
+      end else begin
+        // --- Tutorial Cards Mode (Pages 4..7) ---
+        i_bg_rgb_c = 12'h012;
+        // Top step indicator pills (1..4)
+        if (vc_s1 >= 10'd66 && vc_s1 <= 10'd78 && hc_s1 >= 10'd28 && hc_s1 < 10'd440) begin
+          if (((hc_s1 - 10'd28) < 10'd96) && (hc_s1 < 10'd124))
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd0) ? 12'h4EF : 12'h234;
+          else if (hc_s1 >= 10'd134 && hc_s1 < 10'd230)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd1) ? 12'hFD3 : 12'h234;
+          else if (hc_s1 >= 10'd240 && hc_s1 < 10'd336)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd2) ? 12'hF69 : 12'h234;
+          else if (hc_s1 >= 10'd346 && hc_s1 < 10'd442)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd3) ? 12'h5F9 : 12'h234;
+        end
+
+        // Left tutorial text card panel (x=18..450, y=88..342)
+        if (hc_s1 >= 10'd18 && hc_s1 <= 10'd450 && vc_s1 >= 10'd88 && vc_s1 <= 10'd342) begin
+          if (hc_s1 < 10'd20 || hc_s1 > 10'd448 || vc_s1 < 10'd90 || vc_s1 > 10'd340)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd0) ? 12'h4EF :
+                         (self_tut_s1[1:0] == 2'd1) ? 12'hFD3 :
+                         (self_tut_s1[1:0] == 2'd2) ? 12'hF69 : 12'h5F9;
+          else
+            i_bg_rgb_c = 12'h112;
+        end
+
+        // Right HD Sprite Showcase box (x=462..620, y=88..342)
+        if (hc_s1 >= 10'd462 && hc_s1 <= 10'd620 && vc_s1 >= 10'd88 && vc_s1 <= 10'd342) begin
+          if (hc_s1 < 10'd464 || hc_s1 > 10'd618 || vc_s1 < 10'd90 || vc_s1 > 10'd340)
+            i_bg_rgb_c = 12'hE91;
+          else begin
+            i_bg_rgb_c = (hc_s1[3] ^ vc_s1[3]) ? 12'h123 : 12'h112;
+            unique case (self_tut_s1[1:0])
+              2'd0: begin
+                // Card 1: 128x128 4b Nexus + WCY/HWK minions
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd104 && vc_s1 < 10'd232) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd104;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                  i_spr_slot_c = {2'd0, 1'b0, i_ldy_c[6], i_ldx_c[6]};
+                  i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+                end else if (hc_s1 >= 10'd473 && hc_s1 < 10'd537 && vc_s1 >= 10'd252 && vc_s1 < 10'd316) begin
+                  i_ldx_c = hc_s1 - 10'd473; i_ldy_c = vc_s1 - 10'd252;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                  i_spr_slot_c = {4'd0, intro_tick_s1[3]};
+                  i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+                end else if (hc_s1 >= 10'd545 && hc_s1 < 10'd609 && vc_s1 >= 10'd252 && vc_s1 < 10'd316) begin
+                  i_ldx_c = hc_s1 - 10'd545; i_ldy_c = vc_s1 - 10'd252;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                  i_spr_slot_c = {2'd0, 1'b1, 1'b0, intro_tick_s1[3]};
+                  i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+                end
+              end
+              2'd1: begin
+                // Card 2: 2x 王廷基 animated showcase
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd148 && vc_s1 < 10'd276) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd148;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd0;
+                  i_spr_slot_c = (intro_tick_s1[6] ? 5'd6 : 5'd0) + {3'd0, i_anim_col_c};
+                  i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+                end
+              end
+              2'd2: begin
+                // Card 3: 2x 楊舜仁 v3 animated showcase
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd148 && vc_s1 < 10'd276) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd148;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd1;
+                  i_spr_slot_c = (intro_tick_s1[6] ? 5'd15 : 5'd9) + {3'd0, i_anim_col_c};
+                  i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+                end
+              end
+              default: begin
+                // Card 4: 2x Calculus Boss + 1x Kao Tower + 2x Medpack
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd104 && vc_s1 < 10'd232) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd104;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd3;
+                  i_spr_slot_c = intro_tick_s1[4] ? 5'd21 : 5'd20;
+                  i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+                end else if (hc_s1 >= 10'd473 && hc_s1 < 10'd537 && vc_s1 >= 10'd248 && vc_s1 < 10'd312) begin
+                  i_ldx_c = hc_s1 - 10'd473; i_ldy_c = vc_s1 - 10'd248;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd2;
+                  i_spr_slot_c = intro_tick_s1[4] ? 5'd19 : 5'd18;
+                  i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+                end else if (hc_s1 >= 10'd556 && hc_s1 < 10'd588 && vc_s1 >= 10'd264 && vc_s1 < 10'd296) begin
+                  i_ldx_c = hc_s1 - 10'd556; i_ldy_c = vc_s1 - 10'd264;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd2; i_spr_slot_c = 5'd0;
+                  i_spr_px_c = {2'd0, i_ldx_c[4:1]}; i_spr_py_c = {2'd0, i_ldy_c[4:1]};
+                end
+              end
+            endcase
+          end
+        end
+
+        // Bottom-left [ < PREV ] button (only when tut_page > 0)
+        if (self_tut_s1 > 3'd0 && hc_s1 >= 10'd28 && hc_s1 <= 10'd148 && vc_s1 >= 10'd432 && vc_s1 <= 10'd468) begin
+          if (hc_s1 < 10'd30 || hc_s1 > 10'd146 || vc_s1 < 10'd434 || vc_s1 > 10'd466)
+            i_bg_rgb_c = i_hover_l_c ? 12'hFFF : 12'h7BE;
+          else
+            i_bg_rgb_c = i_hover_l_c ? 12'h246 : 12'h123;
+          // Crisp left chevron arrow inside PREV button
+          if (hc_s1 >= 10'd72 && hc_s1 <= 10'd92 && vc_s1 >= 10'd440 && vc_s1 <= 10'd460) begin
+            i_ady_c = (vc_s1 >= 10'd450) ? (vc_s1 - 10'd450) : (10'd450 - vc_s1);
+            if ((hc_s1 - 10'd72) == i_ady_c || (hc_s1 - 10'd73) == i_ady_c || (hc_s1 - 10'd74) == i_ady_c)
+              i_bg_rgb_c = 12'hEFF;
+          end
+        end
+
+        // Bottom-center dual-player ready indicator pills (1P left, 2P right)
+        if (vc_s1 >= 10'd438 && vc_s1 <= 10'd462) begin
+          if (hc_s1 >= 10'd216 && hc_s1 <= 10'd312) begin
+            if (hc_s1 < 10'd218 || hc_s1 > 10'd310 || vc_s1 < 10'd440 || vc_s1 > 10'd460)
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b0) ? self_done_s1 : opp_done_s1) ? 12'h4F8 : 12'h468;
+            else
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b0) ? self_done_s1 : opp_done_s1) ? 12'h163 : 12'h112;
+          end else if (hc_s1 >= 10'd328 && hc_s1 <= 10'd424) begin
+            if (hc_s1 < 10'd330 || hc_s1 > 10'd422 || vc_s1 < 10'd440 || vc_s1 > 10'd460)
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b1) ? self_done_s1 : opp_done_s1) ? 12'h4F8 : 12'h844;
+            else
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b1) ? self_done_s1 : opp_done_s1) ? 12'h163 : 12'h211;
+          end
+        end
+
+        // Bottom-right [ 下一步> ] / [ 準備開戰 ] / [ 等待對手 ] button
+        if (hc_s1 >= 10'd468 && hc_s1 <= 10'd624 && vc_s1 >= 10'd432 && vc_s1 <= 10'd468) begin
+          if (hc_s1 < 10'd470 || hc_s1 > 10'd622 || vc_s1 < 10'd434 || vc_s1 > 10'd466)
+            i_bg_rgb_c = self_done_s1 ? 12'h4F8 : (i_hover_r_c ? 12'hFFF : ((self_tut_s1[1:0] == 2'd3) ? 12'hFD3 : 12'h4EF));
+          else
+            i_bg_rgb_c = self_done_s1 ? 12'h142 : (i_hover_r_c ? 12'h256 : ((self_tut_s1[1:0] == 2'd3) ? 12'h430 : 12'h134));
+        end
+      end
+    end
+  end
+
+  // Expanding spawn teleport ring overlay during double-flash intro finale!
+  assign i_sp_ring_d1_c = approx_dist(wx_s1, wy_s1, to_vx(HERO_1P_SPAWN_X), to_vy(HERO_1P_SPAWN_Y));
+  assign i_sp_ring_d2_c = approx_dist(wx_s1, wy_s1, to_vx(HERO_2P_SPAWN_X), to_vy(HERO_2P_SPAWN_Y));
+  assign i_sp_r_rad_c   = {4'd0, spawn_cnt_s1, 1'b0}; // grows 2 px/frame
+
+  // Register Stage 2 results (aligned with u_spr_rom Stage A S1->S2 & u_intro_txt S2)
   logic        spr_hit_s2, spr_stealth_s2;
   logic        hpbar_hit_s2, aoe_hit_s2, blind_s2, cursor_s2, hud_hit_s2, pop_hit_s2;
   logic [11:0] hpbar_rgb_s2, aoe_rgb_s2, hud_rgb_s2, pop_rgb_s2;
+  logic        intro_ui_s2, spawn_flash_s2;
+  logic [6:0]  spawn_cnt_s2;
+  logic [11:0] i_bg_rgb_s2;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -1545,43 +2027,60 @@ module vga_renderer #(
       hud_rgb_s2     <= 12'h000;
       pop_hit_s2     <= 1'b0;
       pop_rgb_s2     <= 12'hF22;
+      intro_ui_s2    <= 1'b0;
+      spawn_flash_s2 <= 1'b0;
+      spawn_cnt_s2   <= 7'd0;
+      i_bg_rgb_s2    <= 12'h000;
     end else if (pix_en) begin
-      spr_hit_s2     <= spr_hit_c;
-      spr_stealth_s2 <= spr_stealth_c;
+      spr_hit_s2     <= intro_ui_s1 ? i_spr_hit_c : spr_hit_c;
+      spr_stealth_s2 <= intro_ui_s1 ? 1'b0        : spr_stealth_c;
       hpbar_hit_s2   <= hpbar_hit_c;
       hpbar_rgb_s2   <= hpbar_rgb_c;
-      aoe_hit_s2     <= aoe_hit_c;
-      aoe_rgb_s2     <= aoe_rgb_c;
+      if (spawn_flash_s1 && ((i_sp_ring_d1_c >= {1'b0, i_sp_r_rad_c} && i_sp_ring_d1_c <= {1'b0, i_sp_r_rad_c} + 13'd4) ||
+                             (i_sp_ring_d2_c >= {1'b0, i_sp_r_rad_c} && i_sp_ring_d2_c <= {1'b0, i_sp_r_rad_c} + 13'd4))) begin
+        aoe_hit_s2   <= 1'b1;
+        aoe_rgb_s2   <= spawn_cnt_s1[4] ? 12'hFF6 : 12'h4FF;
+      end else begin
+        aoe_hit_s2   <= aoe_hit_c;
+        aoe_rgb_s2   <= aoe_rgb_c;
+      end
       blind_s2       <= blind_c;
       cursor_s2      <= cursor_c;
       hud_hit_s2     <= hud_hit_c;
       hud_rgb_s2     <= hud_rgb_c;
       pop_hit_s2     <= pop_hit_c;
       pop_rgb_s2     <= pop_rgb_c;
+      intro_ui_s2    <= intro_ui_s1;
+      spawn_flash_s2 <= spawn_flash_s1;
+      spawn_cnt_s2   <= spawn_cnt_s1;
+      i_bg_rgb_s2    <= i_bg_rgb_c;
     end
   end
 
-  // 2-Stage pix_en-Gated HD Sprite BRAM Pipeline (S1->S2 pixel ROM, S2->S3 palette ROM)
+  // 2-Stage pix_en-Gated HD Sprite + Handover Photo BRAM Pipeline
   logic        spr_opaque_s3;
   logic [11:0] spr_rgb_s3;
 
   sprite_rom u_spr_rom (
     .clk     (clk),
     .en      (pix_en),
-    .mode_in (spr_mode_c),
-    .slot_in (spr_slot_c),
-    .pal_in  (spr_pal_c),
-    .tint_in (spr_tint_c),
-    .px_x_in (spr_px_x_c),
-    .px_y_in (spr_px_y_c),
-    .team_in (spr_team_c),
+    .mode_in (intro_ui_s1 ? i_spr_mode_c : spr_mode_c),
+    .slot_in (intro_ui_s1 ? i_spr_slot_c : spr_slot_c),
+    .pal_in  (intro_ui_s1 ? i_spr_pal_c  : spr_pal_c),
+    .tint_in (intro_ui_s1 ? 2'd0         : spr_tint_c),
+    .px_x_in (intro_ui_s1 ? i_spr_px_c   : spr_px_x_c),
+    .px_y_in (intro_ui_s1 ? i_spr_py_c   : spr_px_y_c),
+    .team_in (intro_ui_s1 ? TEAM_1P      : spr_team_c),
     .opaque  (spr_opaque_s3),
     .rgb444  (spr_rgb_s3)
   );
 
-  // Stage 3 overlay alignment registers (matches tilemap bg_rgb_s3 / de_s3 & u_spr_rom S3!)
+  // Stage 3 overlay alignment registers (matches tilemap bg_rgb_s3 / u_spr_rom S3 / u_intro_txt S3!)
   logic        ovr_top_use_s3, aoe_hit_s3, spr_hit_s3, spr_stealth_s3;
   logic [11:0] ovr_top_rgb_s3, aoe_rgb_s3;
+  logic        intro_ui_s3, cursor_s3, spawn_flash_s3;
+  logic [6:0]  spawn_cnt_s3;
+  logic [11:0] i_bg_rgb_s3;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -1591,6 +2090,11 @@ module vga_renderer #(
       aoe_rgb_s3     <= 12'h000;
       spr_hit_s3     <= 1'b0;
       spr_stealth_s3 <= 1'b0;
+      intro_ui_s3    <= 1'b0;
+      cursor_s3      <= 1'b0;
+      spawn_flash_s3 <= 1'b0;
+      spawn_cnt_s3   <= 7'd0;
+      i_bg_rgb_s3    <= 12'h000;
     end else if (pix_en) begin
       if (cursor_s2) begin
         ovr_top_use_s3 <= 1'b1; ovr_top_rgb_s3 <= 12'hFF4;
@@ -1609,15 +2113,50 @@ module vga_renderer #(
       aoe_rgb_s3     <= aoe_rgb_s2;
       spr_hit_s3     <= spr_hit_s2;
       spr_stealth_s3 <= spr_stealth_s2;
+      intro_ui_s3    <= intro_ui_s2;
+      cursor_s3      <= cursor_s2;
+      spawn_flash_s3 <= spawn_flash_s2;
+      spawn_cnt_s3   <= spawn_cnt_s2;
+      i_bg_rgb_s3    <= i_bg_rgb_s2;
     end
   end
 
-  logic [11:0] spr_rgb_eff_s3, final_rgb;
-  assign spr_rgb_eff_s3 = spr_stealth_s3 ? {1'b0, spr_rgb_s3[11:9], 1'b0, spr_rgb_s3[7:5], spr_rgb_s3[3:0]} : spr_rgb_s3;
-  assign final_rgb      = !de_s3 ? 12'h000 :
-                          ovr_top_use_s3 ? ovr_top_rgb_s3 :
-                          (spr_hit_s3 && spr_opaque_s3) ? spr_rgb_eff_s3 :
-                          aoe_hit_s3 ? aoe_rgb_s3 : bg_rgb_s3;
+  logic [11:0] spr_rgb_eff_s3, base_rgb_s3, final_rgb;
+  logic [4:0]  fl_r_c, fl_g_c, fl_b_c, fl_ar_c, fl_ag_c, fl_ab_c;
+
+  always_comb begin
+    spr_rgb_eff_s3 = spr_stealth_s3 ? {1'b0, spr_rgb_s3[11:9], 1'b0, spr_rgb_s3[7:5], spr_rgb_s3[3:0]} : spr_rgb_s3;
+    if (intro_ui_s3) begin
+      base_rgb_s3 = cursor_s3 ? 12'hFF4 :
+                    it_op_s3  ? it_rgb_s3 :
+                    (spr_hit_s3 && spr_opaque_s3) ? spr_rgb_s3 : i_bg_rgb_s3;
+    end else begin
+      base_rgb_s3 = ovr_top_use_s3 ? ovr_top_rgb_s3 :
+                    (spr_hit_s3 && spr_opaque_s3) ? spr_rgb_eff_s3 :
+                    aoe_hit_s3 ? aoe_rgb_s3 : bg_rgb_s3;
+    end
+
+    // Double Screen Flash (閃兩下) at spawn: Flash #1 cyan-white (10..26), Flash #2 gold-white (42..58)
+    fl_ar_c = 5'd0; fl_ag_c = 5'd0; fl_ab_c = 5'd0;
+    if (spawn_flash_s3) begin
+      if (spawn_cnt_s3 >= 7'd10 && spawn_cnt_s3 <= 7'd26) begin
+        if (spawn_cnt_s3 >= 7'd14 && spawn_cnt_s3 <= 7'd20) begin fl_ar_c = 5'd10; fl_ag_c = 5'd13; fl_ab_c = 5'd15; end
+        else                                                begin fl_ar_c = 5'd5;  fl_ag_c = 5'd7;  fl_ab_c = 5'd9;  end
+      end else if (spawn_cnt_s3 >= 7'd42 && spawn_cnt_s3 <= 7'd58) begin
+        if (spawn_cnt_s3 >= 7'd46 && spawn_cnt_s3 <= 7'd52) begin fl_ar_c = 5'd15; fl_ag_c = 5'd14; fl_ab_c = 5'd10; end
+        else                                                begin fl_ar_c = 5'd9;  fl_ag_c = 5'd8;  fl_ab_c = 5'd5;  end
+      end
+    end
+    fl_r_c = {1'b0, base_rgb_s3[11:8]} + fl_ar_c;
+    fl_g_c = {1'b0, base_rgb_s3[7:4]}  + fl_ag_c;
+    fl_b_c = {1'b0, base_rgb_s3[3:0]}  + fl_ab_c;
+
+    final_rgb = !de_s3 ? 12'h000 : {
+      (fl_r_c > 5'd15) ? 4'd15 : fl_r_c[3:0],
+      (fl_g_c > 5'd15) ? 4'd15 : fl_g_c[3:0],
+      (fl_b_c > 5'd15) ? 4'd15 : fl_b_c[3:0]
+    };
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

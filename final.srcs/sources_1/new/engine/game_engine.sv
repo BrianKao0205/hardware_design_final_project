@@ -11,7 +11,9 @@
 // ============================================================================
 `timescale 1ns / 1ps
 
-module game_engine (
+module game_engine #(
+  parameter bit ENABLE_INTRO = 1'b0
+)(
   input  logic                      clk,
   input  logic                      rst_n,
   input  logic                      tick_60hz,
@@ -35,6 +37,14 @@ module game_engine (
   game_sec_t       game_sec;
   game_min_t       game_min;
   logic [5:0]      sec_in_min;  // 0..59 seconds per minute
+  // Intro comic cutscene, per-player tutorial cards & spawn double-flash state (PHASE_WAIT)
+  logic [11:0]     intro_tick_r;
+  logic            p1_skip_r, p2_skip_r;
+  logic            p1_tut_done_r, p2_tut_done_r;
+  logic [2:0]      p1_tut_page_r, p2_tut_page_r;
+  logic [6:0]      spawn_flash_cnt_r;
+  logic            p1_ml_prev_r, p2_ml_prev_r;
+  logic            p1_aa_prev_r, p2_aa_prev_r;
 
   hero_state_t     heroes   [NUM_HEROES];
   // Distributed RAM for 16 minions (0 BRAM, eliminates 1,500+ FFs and 16-way MUX LUTs!)
@@ -1269,14 +1279,26 @@ module game_engine (
   // 6b. Main Sequential Authoritative Update FSM (12.5 MHz eng_ce_r domain)
   // ==========================================================================
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n || start_match_btn) begin
+    if (!rst_n) begin
       p1_in_eng          <= '0;
       p2_in_eng          <= '0;
       p1_in_eng.cursor_x <= 10'd320;
       p1_in_eng.cursor_y <= 9'd240;
       p2_in_eng.cursor_x <= 10'd320;
       p2_in_eng.cursor_y <= 9'd240;
-      phase              <= PHASE_PLAY;
+      phase              <= ENABLE_INTRO ? PHASE_WAIT : PHASE_PLAY;
+      intro_tick_r       <= 12'd0;
+      p1_skip_r          <= 1'b0;
+      p2_skip_r          <= 1'b0;
+      p1_tut_done_r      <= 1'b0;
+      p2_tut_done_r      <= 1'b0;
+      p1_tut_page_r      <= 3'd0;
+      p2_tut_page_r      <= 3'd0;
+      spawn_flash_cnt_r  <= 7'd0;
+      p1_ml_prev_r       <= 1'b0;
+      p2_ml_prev_r       <= 1'b0;
+      p1_aa_prev_r       <= 1'b0;
+      p2_aa_prev_r       <= 1'b0;
       frame_seq          <= 8'd0;
       subsec_cnt         <= 6'd0;
       game_sec           <= 12'd0;
@@ -1612,10 +1634,102 @@ module game_engine (
           if (tick_pending_r) begin
             frame_seq <= frame_seq + 8'd1;
             loop_idx  <= 5'd0;
-            if (phase == PHASE_PLAY)
+            if (phase == PHASE_PLAY) begin
               mf_state <= MF_TIMERS_REGEN;
-            else
+            end else begin
+              if (phase == PHASE_WAIT) begin
+                logic p1_ml_rise, p2_ml_rise, p1_aa_rise, p2_aa_rise;
+                logic p1_in_comic, p2_in_comic;
+                logic p1_done_nxt, p2_done_nxt;
+                p1_ml_rise = p1_in.mouse_l    && !p1_ml_prev_r;
+                p2_ml_rise = p2_in.mouse_l    && !p2_ml_prev_r;
+                p1_aa_rise = p1_in.trigger_aa && !p1_aa_prev_r;
+                p2_aa_rise = p2_in.trigger_aa && !p2_aa_prev_r;
+                p1_ml_prev_r <= p1_in.mouse_l;
+                p2_ml_prev_r <= p2_in.mouse_l;
+                p1_aa_prev_r <= p1_in.trigger_aa;
+                p2_aa_prev_r <= p2_in.trigger_aa;
+
+                if (spawn_flash_cnt_r == 7'd0) begin
+                  if (intro_tick_r < 12'd960)
+                    intro_tick_r <= intro_tick_r + 12'd1;
+
+                  p1_in_comic = !p1_skip_r && (intro_tick_r < 12'd960);
+                  p2_in_comic = !p2_skip_r && (intro_tick_r < 12'd960);
+                  p1_done_nxt = p1_tut_done_r;
+                  p2_done_nxt = p2_tut_done_r;
+
+                  // 1P independent comic skip / tutorial navigation
+                  if (p1_in_comic) begin
+                    if ((p1_ml_rise && p1_in.cursor_x >= 10'd500 && p1_in.cursor_x <= 10'd624 &&
+                         p1_in.cursor_y >= 9'd432 && p1_in.cursor_y <= 9'd468) || p1_aa_rise) begin
+                      p1_skip_r     <= 1'b1;
+                      p1_tut_page_r <= 3'd0;
+                    end
+                  end else if (!p1_tut_done_r) begin
+                    if ((p1_ml_rise && p1_in.cursor_x >= 10'd468 && p1_in.cursor_x <= 10'd624 &&
+                         p1_in.cursor_y >= 9'd432 && p1_in.cursor_y <= 9'd468) || p1_aa_rise) begin
+                      if (p1_tut_page_r < 3'd3)
+                        p1_tut_page_r <= p1_tut_page_r + 3'd1;
+                      else begin
+                        p1_tut_done_r <= 1'b1;
+                        p1_done_nxt   = 1'b1;
+                      end
+                    end else if (p1_tut_page_r > 3'd0 && p1_ml_rise &&
+                                 p1_in.cursor_x >= 10'd28 && p1_in.cursor_x <= 10'd148 &&
+                                 p1_in.cursor_y >= 9'd432 && p1_in.cursor_y <= 9'd468) begin
+                      p1_tut_page_r <= p1_tut_page_r - 3'd1;
+                    end
+                  end
+
+                  // 2P independent comic skip / tutorial navigation
+                  if (p2_in_comic) begin
+                    if ((p2_ml_rise && p2_in.cursor_x >= 10'd500 && p2_in.cursor_x <= 10'd624 &&
+                         p2_in.cursor_y >= 9'd432 && p2_in.cursor_y <= 9'd468) || p2_aa_rise) begin
+                      p2_skip_r     <= 1'b1;
+                      p2_tut_page_r <= 3'd0;
+                    end
+                  end else if (!p2_tut_done_r) begin
+                    if ((p2_ml_rise && p2_in.cursor_x >= 10'd468 && p2_in.cursor_x <= 10'd624 &&
+                         p2_in.cursor_y >= 9'd432 && p2_in.cursor_y <= 9'd468) || p2_aa_rise) begin
+                      if (p2_tut_page_r < 3'd3)
+                        p2_tut_page_r <= p2_tut_page_r + 3'd1;
+                      else begin
+                        p2_tut_done_r <= 1'b1;
+                        p2_done_nxt   = 1'b1;
+                      end
+                    end else if (p2_tut_page_r > 3'd0 && p2_ml_rise &&
+                                 p2_in.cursor_x >= 10'd28 && p2_in.cursor_x <= 10'd148 &&
+                                 p2_in.cursor_y >= 9'd432 && p2_in.cursor_y <= 9'd468) begin
+                      p2_tut_page_r <= p2_tut_page_r - 3'd1;
+                    end
+                  end
+
+                  if ((p1_done_nxt && p2_done_nxt) || start_match_btn) begin
+                    spawn_flash_cnt_r    <= 7'd1;
+                    heroes[0].x_fp       <= px_to_fp(HERO_1P_SPAWN_X);
+                    heroes[0].y_fp       <= px_to_fp(HERO_1P_SPAWN_Y);
+                    heroes[0].facing_dir <= DIR_N;
+                    heroes[0].hp         <= 14'd3400;
+                    heroes[1].x_fp       <= px_to_fp(HERO_2P_SPAWN_X);
+                    heroes[1].y_fp       <= px_to_fp(HERO_2P_SPAWN_Y);
+                    heroes[1].facing_dir <= DIR_S;
+                    heroes[1].hp         <= 14'd2700;
+                  end
+                end else begin
+                  if (spawn_flash_cnt_r >= 7'd78) begin
+                    phase             <= PHASE_PLAY;
+                    spawn_flash_cnt_r <= 7'd0;
+                    game_sec          <= 12'd0;
+                    subsec_cnt        <= 6'd0;
+                    wave_timer        <= WAVE_FIRST_SPAWN_TICKS;
+                  end else begin
+                    spawn_flash_cnt_r <= spawn_flash_cnt_r + 7'd1;
+                  end
+                end
+              end
               mf_state <= MF_PACK_OUT;
+            end
           end
         end
 
@@ -2438,7 +2552,7 @@ module game_engine (
             state_pkt.frame_seq         <= frame_seq;
             state_pkt.phase             <= phase;
             state_pkt.medpack_active    <= {medpacks[1].active, medpacks[0].active};
-            state_pkt.game_sec          <= game_sec;
+            state_pkt.game_sec          <= (phase == PHASE_WAIT) ? intro_tick_r : game_sec;
             state_pkt.nexus_hp[0]       <= nexus[0].hp[11:0];
             state_pkt.nexus_hp[1]       <= nexus[1].hp[11:0];
 
@@ -2462,11 +2576,16 @@ module game_engine (
               state_pkt.heroes[h].shield           <= heroes[h].shield;
               state_pkt.heroes[h].level            <= heroes[h].level;
               state_pkt.heroes[h].anim_state       <= heroes[h].anim_state;
-              state_pkt.heroes[h].respawn_sec      <= heroes[h].respawn_timer[10:6];
+              state_pkt.heroes[h].respawn_sec      <= (phase == PHASE_WAIT) ?
+                                                      ((h == 0) ? {p1_skip_r, p1_tut_done_r, p1_tut_page_r}
+                                                                : {p2_skip_r, p2_tut_done_r, p2_tut_page_r})
+                                                      : heroes[h].respawn_timer[10:6];
               state_pkt.heroes[h].bush_id          <= heroes[h].bush_id;
               state_pkt.heroes[h].revealed         <= hero_visible_to_enemy[h];
               state_pkt.heroes[h].blinded          <= (heroes[h].blind_timer > 12'd0);
-              state_pkt.heroes[h].stunned          <= (heroes[h].stun_timer > 12'd0);
+              state_pkt.heroes[h].stunned          <= (phase == PHASE_WAIT) ?
+                                                      (spawn_flash_cnt_r >= 7'd1 && spawn_flash_cnt_r <= 7'd64)
+                                                      : (heroes[h].stun_timer > 12'd0);
               state_pkt.heroes[h].slowed           <= (heroes[h].slow_timer > 12'd0);
               state_pkt.heroes[h].fragile          <= (heroes[h].fragile_timer > 12'd0);
               state_pkt.heroes[h].reloading        <= (heroes[h].reload_timer > 12'd0);
@@ -2484,7 +2603,7 @@ module game_engine (
             state_pkt.boss.x              <= fp_to_px(boss.x_fp);
             state_pkt.boss.y              <= fp_to_px(boss.y_fp);
             state_pkt.boss.hp             <= boss.hp;
-            state_pkt.boss.respawn_sec    <= boss.respawn_timer[12:6];
+            state_pkt.boss.respawn_sec    <= (phase == PHASE_WAIT) ? spawn_flash_cnt_r : boss.respawn_timer[12:6];
             state_pkt.boss.rsvd           <= 3'd0;
 
             state_pkt.vanguard.active      <= vanguard.active;

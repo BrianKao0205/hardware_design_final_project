@@ -110,12 +110,12 @@ module top_master (
     .p_in             (p1_in)
   );
 
-  // 3. Master Authoritative 60 Hz Game Engine
-  game_engine u_engine (
+  // 3. Master Authoritative 60 Hz Game Engine (with Intro Cutscene & Tutorial!)
+  game_engine #(.ENABLE_INTRO(1'b1)) u_engine (
     .clk              (clk),
     .rst_n            (rst_n),
     .tick_60hz        (frame_tick_60hz),
-    .start_match_btn  (1'b0),
+    .start_match_btn  (sw[13]),
     .p1_in            (p1_in_eng),
     .p2_in            (p2_in),
     .state_pkt        (state_pkt),
