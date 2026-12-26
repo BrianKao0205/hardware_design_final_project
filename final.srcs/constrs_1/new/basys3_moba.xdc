@@ -11,8 +11,8 @@ set_property -dict { PACKAGE_PIN W5   IOSTANDARD LVCMOS33 } [get_ports clk]
 create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
 
 ## 25 MHz VGA Pixel-Enable Multicycle Constraint (pix_en pulses every 4 clks = 40 ns)
-set_multicycle_path -quiet -setup 4 -to [get_cells -quiet -hierarchical -filter {NAME =~ "*u_vga_*/*_s2_reg*" || NAME =~ "*u_vga_*/*_s3_reg*" || NAME =~ "*u_vga_*/*bcd_r_reg*" || NAME =~ "*u_vga_*/*_hp_q4_r_reg*" || NAME =~ "*u_vga_*/*aim_u*_r_reg*"}]
-set_multicycle_path -quiet -hold  3 -to [get_cells -quiet -hierarchical -filter {NAME =~ "*u_vga_*/*_s2_reg*" || NAME =~ "*u_vga_*/*_s3_reg*" || NAME =~ "*u_vga_*/*bcd_r_reg*" || NAME =~ "*u_vga_*/*_hp_q4_r_reg*" || NAME =~ "*u_vga_*/*aim_u*_r_reg*"}]
+set_multicycle_path -quiet -setup 4 -to [get_cells -quiet -hierarchical -filter {NAME =~ "*u_vga_*/*_s2_reg*" || NAME =~ "*u_vga_*/*_s3_reg*" || NAME =~ "*u_vga_*/u_spr_rom/*" || NAME =~ "*u_vga_*/*bcd_r_reg*" || NAME =~ "*u_vga_*/*_hp_q4_r_reg*" || NAME =~ "*u_vga_*/*aim_u*_r_reg*"}]
+set_multicycle_path -quiet -hold  3 -to [get_cells -quiet -hierarchical -filter {NAME =~ "*u_vga_*/*_s2_reg*" || NAME =~ "*u_vga_*/*_s3_reg*" || NAME =~ "*u_vga_*/u_spr_rom/*" || NAME =~ "*u_vga_*/*bcd_r_reg*" || NAME =~ "*u_vga_*/*_hp_q4_r_reg*" || NAME =~ "*u_vga_*/*aim_u*_r_reg*"}]
 
 ## 12.5 MHz Game Engine Clock-Enable Multicycle Constraint (eng_ce_r pulses every 8 clks = 80 ns)
 ## Covers all engine FFs/BRAM gated by eng_ce_r; 100 MHz boundary FFs (eng_div_cnt, eng_ce_r,

@@ -2525,16 +2525,16 @@ module game_engine (
           // Time-multiplex ONE shared calc_ratio_q4 across cycles 0..21
           if (loop_idx < MAX_MINIONS[4:0]) begin
             state_pkt.minions[loop_idx[3:0]].active      <= m_cur_w.active;
-            state_pkt.minions[loop_idx[3:0]].team        <= m_cur_w.team;
-            state_pkt.minions[loop_idx[3:0]].mtype       <= m_cur_w.mtype;
-            state_pkt.minions[loop_idx[3:0]].facing_dir  <= m_cur_w.facing_dir;
-            state_pkt.minions[loop_idx[3:0]].knocked_up  <= m_cur_ku_w;
-            state_pkt.minions[loop_idx[3:0]].x           <= fp_to_px(m_cur_w.x_fp);
+            state_pkt.minions[loop_idx[3:0]].team        <= m_cur_w.active ? m_cur_w.team       : TEAM_1P;
+            state_pkt.minions[loop_idx[3:0]].mtype       <= m_cur_w.active ? m_cur_w.mtype      : MINION_MELEE;
+            state_pkt.minions[loop_idx[3:0]].facing_dir  <= m_cur_w.active ? m_cur_w.facing_dir : DIR_S;
+            state_pkt.minions[loop_idx[3:0]].knocked_up  <= m_cur_w.active ? m_cur_ku_w         : 1'b0;
+            state_pkt.minions[loop_idx[3:0]].x           <= m_cur_w.active ? fp_to_px(m_cur_w.x_fp) : 12'd0;
             // Smooth parabolic knock-up hop upward when launched by Wang LMB!
-            state_pkt.minions[loop_idx[3:0]].y           <= fp_to_px(m_cur_w.y_fp) -
-                                                            ((m_cur_kt_w >= 3'd4) ? 12'd12 : (m_cur_ku_w ? 12'd6 : 12'd0));
-            state_pkt.minions[loop_idx[3:0]].hp          <= m_cur_w.hp[11:0];
-            state_pkt.minions[loop_idx[3:0]].hp_ratio_q4 <= pack_q4_w;
+            state_pkt.minions[loop_idx[3:0]].y           <= m_cur_w.active ? (fp_to_px(m_cur_w.y_fp) -
+                                                            ((m_cur_kt_w >= 3'd4) ? 12'd12 : (m_cur_ku_w ? 12'd6 : 12'd0))) : 12'd0;
+            state_pkt.minions[loop_idx[3:0]].hp          <= m_cur_w.active ? m_cur_w.hp[11:0]   : 12'd0;
+            state_pkt.minions[loop_idx[3:0]].hp_ratio_q4 <= m_cur_w.active ? pack_q4_w          : 4'd0;
           end else if (loop_idx == 5'd16) begin
             state_pkt.heroes[0].exp_ratio_q4 <= pack_q4_w;
           end else if (loop_idx == 5'd17) begin
