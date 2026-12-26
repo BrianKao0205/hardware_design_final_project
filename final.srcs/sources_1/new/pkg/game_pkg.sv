@@ -255,6 +255,14 @@ package game_pkg;
   localparam px_t MEDPACK_X [NUM_MEDPACKS] = '{12'd128, 12'd512};
   localparam px_t MEDPACK_Y [NUM_MEDPACKS] = '{12'd768, 12'd768};
 
+  // Symmetric Entity Hitbox Half-Widths / Radii (1P == 2P guaranteed!)
+  localparam px_t HITBOX_HERO_R   = 12'd18; // 36x36 core box (64x64 Hero sprites)
+  localparam px_t HITBOX_MINION_R = 12'd12; // 24x24 core box (32x32 Minion sprites)
+  localparam px_t HITBOX_TOWER_R  = 12'd26; // 52x52 base box (64x64 Tower sprites)
+  localparam px_t HITBOX_BOSS_R   = 12'd24; // 48x48 core box (64x64 Boss sprite)
+  localparam px_t HITBOX_VANG_R   = 12'd20; // 40x40 core box (64x64 Vanguard sprite)
+  localparam px_t HITBOX_NEXUS_R  = 12'd44; // 88x88 pedestal box (128x128 Nexus sprites)
+
   // Map Toolkit Tile IDs & Bitmask Attributes (synced with map_params.svh)
   localparam logic [3:0]  T_VOID            = 4'd0;
   localparam logic [3:0]  T_LANE_L          = 4'd1;

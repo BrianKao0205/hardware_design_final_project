@@ -75,7 +75,7 @@ module proj_aoe_pool (
                       (cur_p.ptype == PROJ_YANG_LMB) ? 12'd12 :
                       (cur_p.ptype == PROJ_TOWER)    ? 12'd10 : 12'd9;
     enemy_t_w       = (cur_p.owner_team == TEAM_1P) ? TEAM_2P : TEAM_1P;
-    hit_r_w         = cur_p.half_width_px + 12'd14;
+    hit_r_w         = cur_p.half_width_px + HITBOX_HERO_R;
     nex_x_w         = (enemy_t_w == TEAM_1P) ? NEXUS_1P_X : NEXUS_2P_X;
     nex_y_w         = (enemy_t_w == TEAM_1P) ? NEXUS_1P_Y : NEXUS_2P_Y;
 
@@ -92,33 +92,33 @@ module proj_aoe_pool (
       chk_valid_w = !cur_p.hit_hero_mask && heroes[enemy_t_w].alive;
       chk_tx_w    = fp_to_px(heroes[enemy_t_w].x_fp);
       chk_ty_w    = fp_to_px(heroes[enemy_t_w].y_fp);
-      chk_r_w     = hit_r_w;
+      chk_r_w     = cur_p.half_width_px + HITBOX_HERO_R;
       chk_kind_w  = (enemy_t_w == TEAM_1P) ? TGT_HERO_1P : TGT_HERO_2P;
     end else if (proj_chk_sub == 5'd3) begin
       chk_valid_w = (cur_p.dmg_src == DMG_SRC_HERO_1P || cur_p.dmg_src == DMG_SRC_HERO_2P) && boss.alive;
       chk_tx_w    = fp_to_px(boss.x_fp);
       chk_ty_w    = fp_to_px(boss.y_fp);
-      chk_r_w     = hit_r_w + 12'd10;
+      chk_r_w     = cur_p.half_width_px + HITBOX_BOSS_R;
       chk_kind_w  = TGT_BOSS;
     end else if (proj_chk_sub == 5'd4) begin
       chk_valid_w = (cur_p.ptype != PROJ_TOWER || cur_p.hit_hero_mask) &&
                     vanguard.active && (vanguard.team == enemy_t_w);
       chk_tx_w    = fp_to_px(vanguard.x_fp);
       chk_ty_w    = fp_to_px(vanguard.y_fp);
-      chk_r_w     = hit_r_w + 12'd6;
+      chk_r_w     = cur_p.half_width_px + HITBOX_VANG_R;
       chk_kind_w  = TGT_VANGUARD;
     end else if (proj_chk_sub >= 5'd5 && proj_chk_sub <= 5'd8) begin
       chk_valid_w = (cur_p.ptype != PROJ_TOWER) && towers[chk_ti_w].alive && (towers[chk_ti_w].team == enemy_t_w);
       chk_tx_w    = TOWER_X[chk_ti_w];
       chk_ty_w    = TOWER_Y[chk_ti_w];
-      chk_r_w     = hit_r_w + 12'd14;
+      chk_r_w     = cur_p.half_width_px + HITBOX_TOWER_R;
       chk_kind_w  = TGT_TOWER;
       chk_idx_w   = {3'd0, chk_ti_w};
     end else if (proj_chk_sub == 5'd9) begin
       chk_valid_w = (cur_p.ptype != PROJ_TOWER) && nexus[enemy_t_w].alive;
       chk_tx_w    = nex_x_w;
       chk_ty_w    = nex_y_w;
-      chk_r_w     = hit_r_w + 12'd20;
+      chk_r_w     = cur_p.half_width_px + HITBOX_NEXUS_R;
       chk_kind_w  = TGT_NEXUS;
       chk_idx_w   = {4'd0, enemy_t_w};
     end else if (proj_chk_sub >= 5'd10) begin
@@ -126,7 +126,7 @@ module proj_aoe_pool (
                     proj_min_in.active && (proj_min_in.team == enemy_t_w);
       chk_tx_w    = fp_to_px(proj_min_in.x_fp);
       chk_ty_w    = fp_to_px(proj_min_in.y_fp);
-      chk_r_w     = hit_r_w;
+      chk_r_w     = cur_p.half_width_px + HITBOX_MINION_R;
       chk_kind_w  = TGT_MINION;
       chk_idx_w   = {1'b0, chk_mi_w};
     end

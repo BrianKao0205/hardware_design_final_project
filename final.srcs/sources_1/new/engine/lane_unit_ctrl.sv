@@ -16,9 +16,14 @@ module lane_unit_ctrl (
   input  logic [1:0]                hero_visible_to_enemy,
   input  logic                      scan_hit_atk_in,
   input  logic                      scan_hit_dr_in,
+  input  game_pkg::target_kind_e    scan_hit_kind_in,
+  input  logic                      scan_wp_arr_in,
+  input  logic                      scan_vang_in_rng_in,
   input  logic [4:0]                scan_hit_idx_in,
   input  game_pkg::px_t             scan_hit_x_in,
   input  game_pkg::px_t             scan_hit_y_in,
+  output game_pkg::px_t             m_wp_x_out,
+  output game_pkg::px_t             m_wp_y_out,
   input  game_pkg::minion_state_t   m_in,
   input  game_pkg::hero_state_t     heroes  [game_pkg::NUM_HEROES],
   input  game_pkg::tower_state_t    towers  [game_pkg::NUM_TOWERS],
@@ -201,58 +206,13 @@ module lane_unit_ctrl (
     m_proj_req     = '0;
 
     if (!is_struct_mode && m_in.active) begin
-      // Priority 1: Enemy Minion from shared scanner
+      // Target priority selected sequentially in game_engine's single shared scanner!
       if (scan_hit_atk) begin
         m_tgt_found = 1'b1;
-        m_best_kind = TGT_MINION;
+        m_best_kind = scan_hit_kind_in;
         m_best_idx  = scan_hit_idx;
         m_best_x    = scan_hit_x;
         m_best_y    = scan_hit_y;
-      end
-
-      // Priority 2: Enemy Vanguard
-      if (!m_tgt_found && vanguard.active && vanguard.team == m_enemy_t &&
-          in_range(mx, my, fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = TGT_VANGUARD;
-        m_best_x    = fp_to_px(vanguard.x_fp);
-        m_best_y    = fp_to_px(vanguard.y_fp);
-      end
-
-      // Priority 3: Enemy Towers (check only the 2 enemy towers!)
-      if (!m_tgt_found && towers[(m_enemy_t == TEAM_1P) ? 0 : 2].alive &&
-          in_range(mx, my, TOWER_X[(m_enemy_t == TEAM_1P) ? 0 : 2], TOWER_Y[(m_enemy_t == TEAM_1P) ? 0 : 2], MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = TGT_TOWER;
-        m_best_idx  = (m_enemy_t == TEAM_1P) ? 5'd0 : 5'd2;
-        m_best_x    = TOWER_X[(m_enemy_t == TEAM_1P) ? 0 : 2];
-        m_best_y    = TOWER_Y[(m_enemy_t == TEAM_1P) ? 0 : 2];
-      end else if (!m_tgt_found && towers[(m_enemy_t == TEAM_1P) ? 1 : 3].alive &&
-                   in_range(mx, my, TOWER_X[(m_enemy_t == TEAM_1P) ? 1 : 3], TOWER_Y[(m_enemy_t == TEAM_1P) ? 1 : 3], MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = TGT_TOWER;
-        m_best_idx  = (m_enemy_t == TEAM_1P) ? 5'd1 : 5'd3;
-        m_best_x    = TOWER_X[(m_enemy_t == TEAM_1P) ? 1 : 3];
-        m_best_y    = TOWER_Y[(m_enemy_t == TEAM_1P) ? 1 : 3];
-      end
-
-      // Priority 4: Enemy Hero (strictly respects bush invisibility!)
-      if (!m_tgt_found && heroes[m_enemy_t].alive && hero_visible_to_enemy[m_enemy_t] &&
-          in_range(mx, my, fp_to_px(heroes[m_enemy_t].x_fp), fp_to_px(heroes[m_enemy_t].y_fp), MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = (m_enemy_t == TEAM_1P) ? TGT_HERO_1P : TGT_HERO_2P;
-        m_best_x    = fp_to_px(heroes[m_enemy_t].x_fp);
-        m_best_y    = fp_to_px(heroes[m_enemy_t].y_fp);
-      end
-
-      // Priority 5: Enemy Nexus
-      if (!m_tgt_found && nexus[m_enemy_t].alive &&
-          in_range(mx, my, m_nx_x, m_nx_y, MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = TGT_NEXUS;
-        m_best_idx  = {4'd0, m_enemy_t};
-        m_best_x    = m_nx_x;
-        m_best_y    = m_nx_y;
       end
 
       // Strict attack range check: Cannon (64 px) & Ranged (56 px) < Tower 5-tile (80 px) circle!
@@ -309,19 +269,21 @@ module lane_unit_ctrl (
           else               begin m_next_y_fp = m_in.y_fp - m_sy_fp; m_next_dir = DIR_N; end
         end
 
-        if (!m_tgt_found && m_in.waypoint_idx < 3'd7 &&
-            in_range(mx, my, wp_x(m_in.team, m_in.lane, m_in.waypoint_idx), wp_y(m_in.team, m_in.lane, m_in.waypoint_idx), 12'd16)) begin
+        if (!m_tgt_found && m_in.waypoint_idx < 3'd7 && scan_wp_arr_in) begin
           m_next_wp = m_in.waypoint_idx + 3'd1;
         end
       end
     end
   end
 
+  assign m_wp_x_out = wp_x(m_in.team, m_in.lane, m_in.waypoint_idx);
+  assign m_wp_y_out = wp_y(m_in.team, m_in.lane, m_in.waypoint_idx);
+
   // --------------------------------------------------------------------------
   // 2. Tower (5-tile circle = 80 px) & Nexus (6-tile circle = 96 px, stronger)
   // --------------------------------------------------------------------------
   px_t  t_hx, t_hy, t_min_x, t_min_y;
-  logic t_min_in_rng, t_hero_in_rng, t_vang_in_dr;
+  logic t_min_in_rng, t_hero_in_rng;
   dmg_t t_eff_hero_dmg, t_eff_min_dmg;
 
   always_comb begin
@@ -330,8 +292,6 @@ module lane_unit_ctrl (
     // Respects bush invisibility AND circular attack range!
     t_hero_in_rng  = heroes[t_enemy_t].alive && hero_visible_to_enemy[t_enemy_t] &&
                      in_circle(tx, ty, t_hx, t_hy, t_rng_w);
-    t_vang_in_dr   = vanguard.active && vanguard.team == t_enemy_t &&
-                     in_range(tx, ty, fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), NO_MINION_RADIUS_PX);
     t_eff_hero_dmg = is_nexus_w ? (t_hero_dmg + NEXUS_HERO_BONUS_DMG) : t_hero_dmg;
     t_eff_min_dmg  = is_nexus_w ? NEXUS_MINION_DMG : TOWER_MINION_DMG;
 
@@ -345,14 +305,14 @@ module lane_unit_ctrl (
     t_proj_req        = '0;
 
     if (is_struct_mode && t_in.alive) begin
-      if (scan_hit_dr || t_vang_in_dr) t_no_minion_dr = 1'b0;
+      // game_engine scans both 16 minions AND Vanguard (scan_idx_r == 16)!
+      if (scan_hit_dr) t_no_minion_dr = 1'b0;
 
       if (scan_hit_atk) begin
         t_min_in_rng = 1'b1;
         t_min_x      = scan_hit_x;
         t_min_y      = scan_hit_y;
-      end else if (vanguard.active && vanguard.team == t_enemy_t &&
-                   in_circle(tx, ty, fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), t_rng_w)) begin
+      end else if (scan_vang_in_rng_in) begin
         t_min_in_rng = 1'b1;
         t_min_x      = fp_to_px(vanguard.x_fp);
         t_min_y      = fp_to_px(vanguard.y_fp);

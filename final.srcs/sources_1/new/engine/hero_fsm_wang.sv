@@ -76,16 +76,16 @@ module hero_fsm_wang (
     vy = fp_to_px(vanguard.y_fp);
 
     case (chk_idx)
-      4'd0:    begin chk_tx = yx;         chk_ty = yy;         chk_r = 12'd34; end
-      4'd1:    begin chk_tx = bx;         chk_ty = by;         chk_r = 12'd40; end
-      4'd2:    begin chk_tx = vx;         chk_ty = vy;         chk_r = 12'd36; end
+      4'd0:    begin chk_tx = yx;         chk_ty = yy;         chk_r = (WANG_LMB_WIDTH_PX >> 1) + HITBOX_HERO_R; end
+      4'd1:    begin chk_tx = bx;         chk_ty = by;         chk_r = (WANG_LMB_WIDTH_PX >> 1) + HITBOX_BOSS_R; end
+      4'd2:    begin chk_tx = vx;         chk_ty = vy;         chk_r = (WANG_LMB_WIDTH_PX >> 1) + HITBOX_VANG_R; end
       4'd3:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_MMB_RADIUS_PX; end
-      4'd4:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_AA_RANGE_PX + 12'd12; end
-      4'd5:    begin chk_tx = bx;         chk_ty = by;         chk_r = WANG_AA_RANGE_PX + 12'd20; end
-      4'd6:    begin chk_tx = vx;         chk_ty = vy;         chk_r = WANG_AA_RANGE_PX + 12'd16; end
-      4'd7:    begin chk_tx = TOWER_X[2]; chk_ty = TOWER_Y[2]; chk_r = WANG_AA_RANGE_PX + 12'd24; end
-      4'd8:    begin chk_tx = TOWER_X[3]; chk_ty = TOWER_Y[3]; chk_r = WANG_AA_RANGE_PX + 12'd24; end
-      default: begin chk_tx = NEXUS_2P_X; chk_ty = NEXUS_2P_Y; chk_r = WANG_AA_RANGE_PX + 12'd30; end
+      4'd4:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_AA_RANGE_PX + HITBOX_HERO_R; end
+      4'd5:    begin chk_tx = bx;         chk_ty = by;         chk_r = WANG_AA_RANGE_PX + HITBOX_BOSS_R; end
+      4'd6:    begin chk_tx = vx;         chk_ty = vy;         chk_r = WANG_AA_RANGE_PX + HITBOX_VANG_R; end
+      4'd7:    begin chk_tx = TOWER_X[2]; chk_ty = TOWER_Y[2]; chk_r = WANG_AA_RANGE_PX + HITBOX_TOWER_R; end
+      4'd8:    begin chk_tx = TOWER_X[3]; chk_ty = TOWER_Y[3]; chk_r = WANG_AA_RANGE_PX + HITBOX_TOWER_R; end
+      default: begin chk_tx = NEXUS_2P_X; chk_ty = NEXUS_2P_Y; chk_r = WANG_AA_RANGE_PX + HITBOX_NEXUS_R; end
     endcase
     chk_hit_w = in_range(wx, wy, chk_tx, chk_ty, chk_r);
 
