@@ -374,7 +374,7 @@ package game_pkg;
   localparam px_t     WANG_MMB_RADIUS_PX      = 12'd120;
   localparam tick12_t WANG_MMB_STUN_TICKS     = 12'd36;   // 0.6s
   localparam tick12_t WANG_MMB_BLIND_TICKS    = 12'd180;  // 3.0s
-  localparam px_t     WANG_MMB_VISION_PX      = 12'd90;
+  localparam px_t     WANG_MMB_VISION_PX      = 12'd56;
 
   // --- 05 2P Hero: 楊舜仁 (Yang Shun-Jen) ---
   localparam fp_px_t  YANG_SPD_FP             = 16'd48;   // 3.0 px/f

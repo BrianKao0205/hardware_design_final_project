@@ -167,6 +167,8 @@ module game_engine #(
   logic [4:0]  wang_dash_dir32;
   logic        yang_backhop_pulse, yang_blink_pulse;
   logic [4:0]  yang_backhop_dir32, yang_blink_dir32;
+  logic [4:0]  wang_aim_dir_r, wang_vfx_dir_r;
+  px_t         yang_src_x_r, yang_src_y_r;
   logic        yang_jump_backhop_r, yang_jump_blink_r;
   logic [4:0]  yang_jump_dir_r;
   logic [4:0]  proj_sub_r;
@@ -1436,6 +1438,10 @@ module game_engine #(
       boss_slam_second_valid <= 1'b0;
       boss_slam_second_hero  <= TEAM_1P;
       vang_evt_latched       <= '0;
+      wang_aim_dir_r         <= 5'd24;
+      wang_vfx_dir_r         <= 5'd24;
+      yang_src_x_r           <= HERO_2P_SPAWN_X;
+      yang_src_y_r           <= HERO_2P_SPAWN_Y;
       yang_jump_backhop_r    <= 1'b0;
       yang_jump_blink_r      <= 1'b0;
       yang_jump_dir_r        <= 5'd0;
@@ -2123,8 +2129,9 @@ module game_engine #(
         // --------------------------------------------------------------------
         MF_WANG_FSM: begin
           if (loop_idx == 5'd10) begin
-            loop_idx <= 5'd0;
-            mf_state <= MF_WANG_SETTLE;
+            wang_aim_dir_r <= shared_dir32_w;
+            loop_idx       <= 5'd0;
+            mf_state       <= MF_WANG_SETTLE;
           end else begin
             loop_idx <= loop_idx + 5'd1;
           end
@@ -2158,11 +2165,15 @@ module game_engine #(
           if (w_anim_val) begin
             heroes[0].anim_state <= w_anim_ovr;
             anim_hold_state[0]   <= w_anim_ovr;
-            anim_hold_timer[0]   <= 5'd16;
+            anim_hold_timer[0]   <= (w_anim_ovr == ANIM_LMB_CAST) ? 5'd4 : 5'd15;
           end
 
-          if (wang_dash_start)
+          if (wang_dash_start) begin
             dash_hit_min_mask <= '0;
+            wang_vfx_dir_r    <= wang_dash_dir32;
+          end else if (w_set_aa) begin
+            wang_vfx_dir_r    <= wang_aim_dir_r;
+          end
           wang_burn_active_frame <= w_rmb_burn_tick;
           wang_aa_missed_struct  <= w_set_aa && !w_evt.valid;
           wang_mmb_emp_frame     <= w_mmb_emp;
@@ -2254,13 +2265,15 @@ module game_engine #(
             if (y_anim_val) begin
               heroes[1].anim_state <= y_anim_ovr;
               anim_hold_state[1]   <= y_anim_ovr;
-              anim_hold_timer[1]   <= (y_anim_ovr == ANIM_LMB_CHARGE) ? 5'd2 : 5'd16;
+              anim_hold_timer[1]   <= (y_anim_ovr == ANIM_LMB_CHARGE) ? 5'd2 : 5'd15;
             end
 
             if (yang_backhop_pulse || yang_blink_pulse) begin
               yang_jump_backhop_r <= yang_backhop_pulse;
               yang_jump_blink_r   <= yang_blink_pulse;
               yang_jump_dir_r     <= yang_blink_pulse ? yang_blink_dir32 : yang_backhop_dir32;
+              yang_src_x_r        <= fp_to_px(heroes[1].x_fp);
+              yang_src_y_r        <= fp_to_px(heroes[1].y_fp);
               loop_idx            <= 5'd1;
             end else begin
               loop_idx       <= 5'd0;
@@ -2735,9 +2748,12 @@ module game_engine #(
               state_pkt.heroes[h].y                <= (heroes[h].stun_timer > 12'd15 && fp_to_px(heroes[h].y_fp) > 12'd12) ?
                                                       (fp_to_px(heroes[h].y_fp) - 12'd10) : fp_to_px(heroes[h].y_fp);
               state_pkt.heroes[h].facing_dir       <= heroes[h].facing_dir;
-              state_pkt.heroes[h].aim_x            <= (phase == PHASE_PLAY && h == 1 && heroes[1].alive && yang_charging_w)
-                                                      ? {7'd0, yang_charge_dir_w} : heroes[h].aim_world_x;
-              state_pkt.heroes[h].aim_y            <= heroes[h].aim_world_y;
+              state_pkt.heroes[h].aim_x            <= (phase == PHASE_PLAY && heroes[h].alive)
+                                                      ? ((h == 0) ? {7'd0, wang_vfx_dir_r}
+                                                                  : (yang_charging_w ? {7'd0, yang_charge_dir_w} : yang_src_x_r))
+                                                      : heroes[h].aim_world_x;
+              state_pkt.heroes[h].aim_y            <= (phase == PHASE_PLAY && h == 1 && heroes[1].alive && !yang_charging_w)
+                                                      ? yang_src_y_r : heroes[h].aim_world_y;
               state_pkt.heroes[h].hp               <= heroes[h].hp;
               state_pkt.heroes[h].shield           <= heroes[h].shield;
               state_pkt.heroes[h].level            <= heroes[h].level;
@@ -2746,8 +2762,9 @@ module game_engine #(
                                                       ((h == 0) ? {p1_skip_r, p1_tut_done_r, p1_tut_page_r}
                                                                 : {p2_skip_r, p2_tut_done_r, p2_tut_page_r})
                                                       : (heroes[h].alive ?
-                                                          ((h == 0) ? {3'd0, heroes[0].aa_hit_cnt}
-                                                                    : (yang_charging_w ? yang_charge_ticks_w : 5'd0))
+                                                          ((h == 0) ? {anim_hold_timer[0][3:1], heroes[0].aa_hit_cnt}
+                                                                    : (yang_charging_w ? yang_charge_ticks_w :
+                                                                       ((heroes[1].reload_timer > 12'd0) ? heroes[1].reload_timer[6:2] : anim_hold_timer[1])))
                                                           : heroes[h].respawn_timer[10:6]);
               state_pkt.heroes[h].bush_id          <= heroes[h].bush_id;
               state_pkt.heroes[h].revealed         <= hero_visible_to_enemy[h];
@@ -2797,7 +2814,7 @@ module game_engine #(
               state_pkt.aoes[a].active     <= aoes[a].active;
               state_pkt.aoes[a].atype      <= aoes[a].atype;
               state_pkt.aoes[a].owner_team <= aoes[a].owner_team;
-              state_pkt.aoes[a].rsvd       <= 3'd0;
+              state_pkt.aoes[a].rsvd       <= aoes[a].ttl_ticks[5:3];
               state_pkt.aoes[a].x          <= aoes[a].x;
               state_pkt.aoes[a].y          <= aoes[a].y;
               state_pkt.aoes[a].radius_px  <= aoes[a].radius_px;
