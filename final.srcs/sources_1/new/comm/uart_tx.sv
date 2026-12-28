@@ -9,7 +9,7 @@
 `timescale 1ns / 1ps
 
 module uart_tx #(
-  parameter int unsigned CLKS_PER_BIT = 100 // 1 Mbps @ 100 MHz
+  parameter int unsigned CLKS_PER_BIT = 400 // 250 kbps @ 100 MHz
 )(
   input  logic       clk,
   input  logic       rst_n,

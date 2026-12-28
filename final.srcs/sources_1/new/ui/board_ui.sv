@@ -81,6 +81,7 @@ module board_ui #(
       led[10:8] = skill_ready_mask;
       led[11]   = blinded ? blink_bit : 1'b0;
       led[12]   = boss_alive;
+      led[13]   = mouse_btns[0]; // Live LMB indicator for quick mouse sanity check
       led[14]   = mute_sw;
       led[15]   = link_ok;
     end else begin

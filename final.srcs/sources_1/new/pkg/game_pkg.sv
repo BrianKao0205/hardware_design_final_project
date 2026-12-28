@@ -809,8 +809,9 @@ package game_pkg;
   // ==========================================================================
   // 7. Pmod Communication Packet Formats (Dual-Board Link @ 60 Hz)
   // ==========================================================================
-  localparam logic [7:0] PKT_SYNC_INPUT = 8'hA5;
-  localparam logic [7:0] PKT_SYNC_STATE = 8'h5A;
+  localparam int unsigned PMOD_CLKS_PER_BIT = 400;   // 250 kbps @ 100 MHz (4x DuPont noise margin)
+  localparam logic [7:0]  PKT_SYNC_INPUT    = 8'hA5;
+  localparam logic [7:0]  PKT_SYNC_STATE    = 8'h5A;
 
   // Slave -> Master: 2P Input Packet (56 bits = 7 bytes exact)
   typedef struct packed {

@@ -41,10 +41,25 @@ module top_slave (
 );
   import game_pkg::*;
 
-  logic rst_sync1, rst_sync2, rst_n;
+  logic sw14_s1 = 1'b1, sw14_s2 = 1'b1;
+  logic [15:0] por_cnt = 16'd0;
+  logic rst_sync1 = 1'b0, rst_sync2 = 1'b0, rst_n;
+  // 655 us Power-On + SW14 Reset Stretcher/Debouncer
   always_ff @(posedge clk) begin
-    rst_sync1 <= ~sw[14];
-    rst_sync2 <= rst_sync1;
+    sw14_s1 <= sw[14];
+    sw14_s2 <= sw14_s1;
+    if (sw14_s2) begin
+      por_cnt   <= 16'd0;
+      rst_sync1 <= 1'b0;
+      rst_sync2 <= 1'b0;
+    end else if (por_cnt != 16'hFFFF) begin
+      por_cnt   <= por_cnt + 16'd1;
+      rst_sync1 <= 1'b0;
+      rst_sync2 <= 1'b0;
+    end else begin
+      rst_sync1 <= 1'b1;
+      rst_sync2 <= rst_sync1;
+    end
   end
   assign rst_n = rst_sync2;
 
@@ -90,7 +105,7 @@ module top_slave (
   logic            rx_state_valid, master_link_ok;
   game_state_pkt_t rx_state_pkt;
 
-  pmod_comm_slave #(.CLKS_PER_BIT(100)) u_comm_slave (
+  pmod_comm_slave #(.CLKS_PER_BIT(PMOD_CLKS_PER_BIT)) u_comm_slave (
     .clk              (clk),
     .rst_n            (rst_n),
     .send_input_pulse (frame_tick_60hz),

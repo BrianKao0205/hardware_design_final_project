@@ -107,7 +107,7 @@ set_property -dict { PACKAGE_PIN B17  IOSTANDARD LVCMOS33 PULLUP true } [get_por
 ## Pmod Header JA -> Pmod JSTK2 (SPI Mode 0: Top Row Pins 1-4)
 set_property -dict { PACKAGE_PIN J1   IOSTANDARD LVCMOS33 } [get_ports jstk_cs_n]
 set_property -dict { PACKAGE_PIN L2   IOSTANDARD LVCMOS33 } [get_ports jstk_mosi]
-set_property -dict { PACKAGE_PIN J2   IOSTANDARD LVCMOS33 } [get_ports jstk_miso]
+set_property -dict { PACKAGE_PIN J2   IOSTANDARD LVCMOS33 PULLDOWN true } [get_ports jstk_miso]
 set_property -dict { PACKAGE_PIN G2   IOSTANDARD LVCMOS33 } [get_ports jstk_sclk]
 
 ## Pmod Header JB -> Dual-Board Pmod UART Link (Cross TX<->RX + Connect GND!)
