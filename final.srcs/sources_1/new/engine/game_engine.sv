@@ -237,13 +237,12 @@ module game_engine #(
   fp_px_t      jump_cur_x_fp, jump_cur_y_fp, jmp_next_x_fp, jmp_next_y_fp;
   logic [3:0]  jump_best_tid_r;
   px_t         ph_cur_x_w, ph_cur_y_w;
-  px_t         ph_cx_lo_w, ph_cx_hi_w, ph_cy_lo_w, ph_cy_hi_w;
-  px_t         ph_tx_lo_w, ph_tx_hi_w, ph_ty_lo_w, ph_ty_hi_w;
-  px_t         ph_mx_lo_w, ph_mx_hi_w, ph_my_lo_w, ph_my_hi_w;
+  px_t         perim_cx_w, perim_cy_w, perim_x_lo_w, perim_x_hi_w, perim_y_lo_w, perim_y_hi_w;
+  logic [1:0]  perim_sub_w;
+  logic [14:0] perim_addr_a_w, perim_addr_b_w;
   logic signed [6:0]  jmp_cos_s, jmp_sin_s;
   logic signed [16:0] jmp_cos17_s, jmp_sin17_s, jmp_inc_x_s, jmp_inc_y_s, jmp_next_x_s, jmp_next_y_s;
   px_t         jmp_sx_w, jmp_sy_w;
-  px_t         jmp_sx_lo_w, jmp_sx_hi_w, jmp_sy_lo_w, jmp_sy_hi_w;
   logic        obs_blk_xy_r, obs_blk_xonly_r, obs_blk_yonly_r, obs_blk_mid_r;
   px_t         phys_try_x_w, phys_try_y_w, phys_mid_x_w, phys_mid_y_w;
   logic [3:0]  obs_idx_w;
@@ -343,26 +342,10 @@ module game_engine #(
     end
   end
 
-  // Hero ±HERO_WALL_R (12 -> 24x24) perimeter bounds & Yang 32-half-step Q12.4 ray-march (0 multipliers!)
+  // Unified single 4-adder ±HERO_WALL_R (12 -> 24x24) perimeter probe & Yang 32-half-step Q12.4 ray-march
   always_comb begin
     ph_cur_x_w = fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp);
     ph_cur_y_w = fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp);
-
-    // Heroes and jump steps are strictly clamped to [64..992] x [32..1504], so ±HERO_WALL_R (12) never wraps
-    ph_cx_lo_w = ph_cur_x_w - HERO_WALL_R;
-    ph_cx_hi_w = ph_cur_x_w + HERO_WALL_R;
-    ph_cy_lo_w = ph_cur_y_w - HERO_WALL_R;
-    ph_cy_hi_w = ph_cur_y_w + HERO_WALL_R;
-
-    ph_tx_lo_w = phys_try_x_w - HERO_WALL_R;
-    ph_tx_hi_w = phys_try_x_w + HERO_WALL_R;
-    ph_ty_lo_w = phys_try_y_w - HERO_WALL_R;
-    ph_ty_hi_w = phys_try_y_w + HERO_WALL_R;
-
-    ph_mx_lo_w = phys_mid_x_w - HERO_WALL_R;
-    ph_mx_hi_w = phys_mid_x_w + HERO_WALL_R;
-    ph_my_lo_w = phys_mid_y_w - HERO_WALL_R;
-    ph_my_hi_w = phys_mid_y_w + HERO_WALL_R;
 
     jmp_cos_s    = dir32_cos_q5(yang_jump_dir_r);
     jmp_sin_s    = dir32_sin_q5(yang_jump_dir_r);
@@ -384,12 +367,44 @@ module game_engine #(
     else if (jmp_next_y_s > $signed({1'b0, px_to_fp(12'd1504)})) jmp_next_y_fp = px_to_fp(12'd1504);
     else                                                         jmp_next_y_fp = jmp_next_y_s[15:0];
 
-    jmp_sx_w    = fp_to_px(jmp_next_x_fp);
-    jmp_sy_w    = fp_to_px(jmp_next_y_fp);
-    jmp_sx_lo_w = jmp_sx_w - HERO_WALL_R;
-    jmp_sx_hi_w = jmp_sx_w + HERO_WALL_R;
-    jmp_sy_lo_w = jmp_sy_w - HERO_WALL_R;
-    jmp_sy_hi_w = jmp_sy_w + HERO_WALL_R;
+    jmp_sx_w = fp_to_px(jmp_next_x_fp);
+    jmp_sy_w = fp_to_px(jmp_next_y_fp);
+
+    // Mux center BEFORE ±HERO_WALL_R adders -> 4 adders instead of 16!
+    if (mf_state == MF_YANG_SETTLE) begin
+      perim_cx_w  = jmp_sx_w;
+      perim_cy_w  = jmp_sy_w;
+      perim_sub_w = loop_idx[1:0] - 2'd2; // loop_idx 2..5 -> sub 0..3
+    end else if (loop_idx == 5'd5 || loop_idx == 5'd6) begin
+      perim_cx_w  = phys_mid_x_w;
+      perim_cy_w  = phys_mid_y_w;
+      perim_sub_w = {1'b0, ~loop_idx[0]}; // loop_idx 5->0, 6->1
+    end else if (loop_idx >= 5'd8 && loop_idx <= 5'd11) begin
+      perim_cx_w  = phys_try_x_w;
+      perim_cy_w  = ph_cur_y_w;
+      perim_sub_w = loop_idx[1:0];        // loop_idx 8..11 -> sub 0..3
+    end else if (loop_idx >= 5'd12) begin
+      perim_cx_w  = ph_cur_x_w;
+      perim_cy_w  = phys_try_y_w;
+      perim_sub_w = loop_idx[1:0];        // loop_idx 12..15 -> sub 0..3
+    end else begin
+      perim_cx_w  = phys_try_x_w;
+      perim_cy_w  = phys_try_y_w;
+      perim_sub_w = loop_idx[1:0] - 2'd1; // loop_idx 1..4 -> sub 0..3
+    end
+
+    // Clamped to [64..992] x [32..1504], so ±HERO_WALL_R (12) never wraps
+    perim_x_lo_w = perim_cx_w - HERO_WALL_R;
+    perim_x_hi_w = perim_cx_w + HERO_WALL_R;
+    perim_y_lo_w = perim_cy_w - HERO_WALL_R;
+    perim_y_hi_w = perim_cy_w + HERO_WALL_R;
+
+    case (perim_sub_w)
+      2'd0:    begin perim_addr_a_w = {perim_y_lo_w[10:TILE_SHIFT], perim_x_lo_w[9:TILE_SHIFT]}; perim_addr_b_w = {perim_y_lo_w[10:TILE_SHIFT], perim_x_hi_w[9:TILE_SHIFT]}; end
+      2'd1:    begin perim_addr_a_w = {perim_y_hi_w[10:TILE_SHIFT], perim_x_lo_w[9:TILE_SHIFT]}; perim_addr_b_w = {perim_y_hi_w[10:TILE_SHIFT], perim_x_hi_w[9:TILE_SHIFT]}; end
+      2'd2:    begin perim_addr_a_w = {perim_y_lo_w[10:TILE_SHIFT], perim_cx_w[9:TILE_SHIFT]};   perim_addr_b_w = {perim_y_hi_w[10:TILE_SHIFT], perim_cx_w[9:TILE_SHIFT]};   end
+      default: begin perim_addr_a_w = {perim_cy_w[10:TILE_SHIFT],   perim_x_lo_w[9:TILE_SHIFT]}; perim_addr_b_w = {perim_cy_w[10:TILE_SHIFT],   perim_x_hi_w[9:TILE_SHIFT]}; end
+    endcase
   end
 
   // Multiplex the single shared dual-port BRAM across Hero Physics, Minions & Projectiles
@@ -397,32 +412,24 @@ module game_engine #(
     phys_map_addr_a = phys_addr_xy;
     phys_map_addr_b = phys_addr_xonly;
     if (mf_state == MF_HERO_PHYS) begin
-      case (loop_idx[3:0])
-        4'd0:    begin phys_map_addr_a = phys_addr_xy;                                        phys_map_addr_b = phys_addr_mid;                                      end
-        4'd1:    begin phys_map_addr_a = {ph_ty_lo_w[10:TILE_SHIFT], ph_tx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_ty_lo_w[10:TILE_SHIFT], ph_tx_hi_w[9:TILE_SHIFT]}; end
-        4'd2:    begin phys_map_addr_a = {ph_ty_hi_w[10:TILE_SHIFT], ph_tx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_ty_hi_w[10:TILE_SHIFT], ph_tx_hi_w[9:TILE_SHIFT]}; end
-        4'd3:    begin phys_map_addr_a = {ph_ty_lo_w[10:TILE_SHIFT], phys_try_x_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_ty_hi_w[10:TILE_SHIFT], phys_try_x_w[9:TILE_SHIFT]}; end
-        4'd4:    begin phys_map_addr_a = {phys_try_y_w[10:TILE_SHIFT], ph_tx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {phys_try_y_w[10:TILE_SHIFT], ph_tx_hi_w[9:TILE_SHIFT]}; end
-        4'd5:    begin phys_map_addr_a = {ph_my_lo_w[10:TILE_SHIFT], ph_mx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_my_lo_w[10:TILE_SHIFT], ph_mx_hi_w[9:TILE_SHIFT]}; end
-        4'd6:    begin phys_map_addr_a = {ph_my_hi_w[10:TILE_SHIFT], ph_mx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_my_hi_w[10:TILE_SHIFT], ph_mx_hi_w[9:TILE_SHIFT]}; end
-        4'd7:    begin phys_map_addr_a = phys_addr_xonly;                                     phys_map_addr_b = phys_addr_yonly;                                    end
-        4'd8:    begin phys_map_addr_a = {ph_cy_lo_w[10:TILE_SHIFT], ph_tx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_cy_lo_w[10:TILE_SHIFT], ph_tx_hi_w[9:TILE_SHIFT]}; end
-        4'd9:    begin phys_map_addr_a = {ph_cy_hi_w[10:TILE_SHIFT], ph_tx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_cy_hi_w[10:TILE_SHIFT], ph_tx_hi_w[9:TILE_SHIFT]}; end
-        4'd10:   begin phys_map_addr_a = {ph_cy_lo_w[10:TILE_SHIFT], phys_try_x_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_cy_hi_w[10:TILE_SHIFT], phys_try_x_w[9:TILE_SHIFT]}; end
-        4'd11:   begin phys_map_addr_a = {ph_cur_y_w[10:TILE_SHIFT], ph_tx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_cur_y_w[10:TILE_SHIFT], ph_tx_hi_w[9:TILE_SHIFT]}; end
-        4'd12:   begin phys_map_addr_a = {ph_ty_lo_w[10:TILE_SHIFT], ph_cx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_ty_lo_w[10:TILE_SHIFT], ph_cx_hi_w[9:TILE_SHIFT]}; end
-        4'd13:   begin phys_map_addr_a = {ph_ty_hi_w[10:TILE_SHIFT], ph_cx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_ty_hi_w[10:TILE_SHIFT], ph_cx_hi_w[9:TILE_SHIFT]}; end
-        4'd14:   begin phys_map_addr_a = {ph_ty_lo_w[10:TILE_SHIFT], ph_cur_x_w[9:TILE_SHIFT]}; phys_map_addr_b = {ph_ty_hi_w[10:TILE_SHIFT], ph_cur_x_w[9:TILE_SHIFT]}; end
-        default: begin phys_map_addr_a = {phys_try_y_w[10:TILE_SHIFT], ph_cx_lo_w[9:TILE_SHIFT]}; phys_map_addr_b = {phys_try_y_w[10:TILE_SHIFT], ph_cx_hi_w[9:TILE_SHIFT]}; end
-      endcase
+      if (loop_idx == 5'd0) begin
+        phys_map_addr_a = phys_addr_xy;
+        phys_map_addr_b = phys_addr_mid;
+      end else if (loop_idx == 5'd7) begin
+        phys_map_addr_a = phys_addr_xonly;
+        phys_map_addr_b = phys_addr_yonly;
+      end else begin
+        phys_map_addr_a = perim_addr_a_w;
+        phys_map_addr_b = perim_addr_b_w;
+      end
     end else if (mf_state == MF_YANG_SETTLE) begin
-      case (loop_idx)
-        5'd1:    begin phys_map_addr_a = {jmp_sy_w[10:TILE_SHIFT], jmp_sx_w[9:TILE_SHIFT]};       phys_map_addr_b = {jmp_sy_lo_w[10:TILE_SHIFT], jmp_sx_lo_w[9:TILE_SHIFT]}; end
-        5'd2:    begin phys_map_addr_a = {jmp_sy_lo_w[10:TILE_SHIFT], jmp_sx_hi_w[9:TILE_SHIFT]}; phys_map_addr_b = {jmp_sy_hi_w[10:TILE_SHIFT], jmp_sx_lo_w[9:TILE_SHIFT]}; end
-        5'd3:    begin phys_map_addr_a = {jmp_sy_hi_w[10:TILE_SHIFT], jmp_sx_hi_w[9:TILE_SHIFT]}; phys_map_addr_b = {jmp_sy_lo_w[10:TILE_SHIFT], jmp_sx_w[9:TILE_SHIFT]};    end
-        5'd4:    begin phys_map_addr_a = {jmp_sy_hi_w[10:TILE_SHIFT], jmp_sx_w[9:TILE_SHIFT]};    phys_map_addr_b = {jmp_sy_w[10:TILE_SHIFT], jmp_sx_lo_w[9:TILE_SHIFT]};    end
-        default: begin phys_map_addr_a = {jmp_sy_w[10:TILE_SHIFT], jmp_sx_hi_w[9:TILE_SHIFT]};    phys_map_addr_b = {jmp_sy_w[10:TILE_SHIFT], jmp_sx_w[9:TILE_SHIFT]};       end
-      endcase
+      if (loop_idx == 5'd1) begin
+        phys_map_addr_a = {jmp_sy_w[10:TILE_SHIFT], jmp_sx_w[9:TILE_SHIFT]};
+        phys_map_addr_b = {jmp_sy_w[10:TILE_SHIFT], jmp_sx_w[9:TILE_SHIFT]};
+      end else begin
+        phys_map_addr_a = perim_addr_a_w;
+        phys_map_addr_b = perim_addr_b_w;
+      end
     end else if (mf_state == MF_MINION_LOOP) begin
       if (m_phase_r == 2'd1) begin
         phys_map_addr_a = {m_eff_ny_px_w[10:TILE_SHIFT], m_eff_nx_px_w[9:TILE_SHIFT]}; // (nx, ny)
@@ -735,8 +742,8 @@ module game_engine #(
   dmg_t        arb_raw_dmg_w, arb_struct_raw_dmg_w;
 
   logic [12:0] wang_m_dist_w;
-  px_t         burn_tx_w, burn_ty_w;
-  logic        burn_hit_w;
+  px_t         burn_tx_w, burn_ty_w, ya_cand_x_w, ya_cand_y_w;
+  logic        burn_hit_w, vis_hit_w;
   px_t         sc_max_d_w;
 
   always_comb begin
@@ -751,8 +758,7 @@ module game_engine #(
       burn_tx_w = fp_to_px(vanguard.x_fp);
       burn_ty_w = fp_to_px(vanguard.y_fp);
     end
-    burn_hit_w = in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                          burn_tx_w, burn_ty_w, WANG_RMB_RADIUS_PX);
+    burn_hit_w = vis_hit_w;
 
     if (mf_state == MF_WANG_BURN && wang_burn_active_frame && heroes[0].alive && burn_hit_w) begin
       if (loop_idx == 5'd0 && heroes[1].alive) begin
@@ -946,47 +952,30 @@ module game_engine #(
   // ==========================================================================
   // (Executed inline inside the single authoritative always_ff block)
 
-  // Camera helper to map screen cursor (640x480) -> world aim coordinate
-  function automatic px_t screen_to_world_x(input px_t hero_x, input logic [9:0] cur_x);
-    logic signed [13:0] cam_x, wx;
-    cam_x = $signed({2'b0, hero_x}) - 14'sd320;
-    if (cam_x < 14'sd0) cam_x = 14'sd0;
-    else if (cam_x > $signed(MAP_W_PX - VGA_W)) cam_x = $signed(MAP_W_PX - VGA_W);
-    wx = cam_x + $signed({4'b0, cur_x});
-    return wx[11:0];
-  endfunction
+  // Single time-multiplexed camera unprojection unit (P1 on loop_idx==0, P2 on loop_idx==1)
+  logic               s2w_p2_w;
+  logic signed [13:0] s2w_hx_s, s2w_hy_s, s2w_cam_x_s, s2w_cam_y_s, s2w_vx_s, s2w_vy_s, s2w_wx_s, s2w_wy_s;
+  px_t                s2w_wx_w, s2w_wy_w;
 
-  function automatic px_t screen_to_world_y(input px_t hero_y, input logic [8:0] cur_y);
-    logic signed [13:0] cam_y, wy;
-    cam_y = $signed({2'b0, hero_y}) - 14'sd240;
-    if (cam_y < 14'sd0) cam_y = 14'sd0;
-    else if (cam_y > $signed(MAP_H_PX - VGA_H)) cam_y = $signed(MAP_H_PX - VGA_H);
-    wy = cam_y + $signed({5'b0, cur_y});
-    return wy[11:0];
-  endfunction
-
-  // 2P inverted-perspective cursor unprojection (180-deg flip -> screen UP aims South!)
-  function automatic px_t screen_to_world_x_p2(input px_t hero_x, input logic [9:0] cur_x);
-    logic signed [13:0] h_vx, cam_x, vx, wx;
-    h_vx  = 14'sd1023 - $signed({2'b0, hero_x});
-    cam_x = h_vx - 14'sd320;
-    if (cam_x < 14'sd0) cam_x = 14'sd0;
-    else if (cam_x > $signed(MAP_W_PX - VGA_W)) cam_x = $signed(MAP_W_PX - VGA_W);
-    vx = cam_x + $signed({4'b0, cur_x});
-    wx = 14'sd1023 - vx;
-    return wx[11:0];
-  endfunction
-
-  function automatic px_t screen_to_world_y_p2(input px_t hero_y, input logic [8:0] cur_y);
-    logic signed [13:0] h_vy, cam_y, vy, wy;
-    h_vy  = 14'sd1535 - $signed({2'b0, hero_y});
-    cam_y = h_vy - 14'sd240;
-    if (cam_y < 14'sd0) cam_y = 14'sd0;
-    else if (cam_y > $signed(MAP_H_PX - VGA_H)) cam_y = $signed(MAP_H_PX - VGA_H);
-    vy = cam_y + $signed({5'b0, cur_y});
-    wy = 14'sd1535 - vy;
-    return wy[11:0];
-  endfunction
+  always_comb begin
+    s2w_p2_w    = loop_idx[0];
+    s2w_hx_s    = s2w_p2_w ? (14'sd1023 - $signed({2'b0, fp_to_px(heroes[1].x_fp)}))
+                           : $signed({2'b0, fp_to_px(heroes[0].x_fp)});
+    s2w_hy_s    = s2w_p2_w ? (14'sd1535 - $signed({2'b0, fp_to_px(heroes[1].y_fp)}))
+                           : $signed({2'b0, fp_to_px(heroes[0].y_fp)});
+    s2w_cam_x_s = s2w_hx_s - 14'sd320;
+    s2w_cam_y_s = s2w_hy_s - 14'sd240;
+    if (s2w_cam_x_s < 14'sd0)                         s2w_cam_x_s = 14'sd0;
+    else if (s2w_cam_x_s > $signed(MAP_W_PX - VGA_W)) s2w_cam_x_s = $signed(MAP_W_PX - VGA_W);
+    if (s2w_cam_y_s < 14'sd0)                         s2w_cam_y_s = 14'sd0;
+    else if (s2w_cam_y_s > $signed(MAP_H_PX - VGA_H)) s2w_cam_y_s = $signed(MAP_H_PX - VGA_H);
+    s2w_vx_s    = s2w_cam_x_s + $signed({4'b0, s2w_p2_w ? p2_in_eng.cursor_x : p1_in_eng.cursor_x});
+    s2w_vy_s    = s2w_cam_y_s + $signed({5'b0, s2w_p2_w ? p2_in_eng.cursor_y : p1_in_eng.cursor_y});
+    s2w_wx_s    = s2w_p2_w ? (14'sd1023 - s2w_vx_s) : s2w_vx_s;
+    s2w_wy_s    = s2w_p2_w ? (14'sd1535 - s2w_vy_s) : s2w_vy_s;
+    s2w_wx_w    = s2w_wx_s[11:0];
+    s2w_wy_w    = s2w_wy_s[11:0];
+  end
 
   // ==========================================================================
   // 5. Module-Scope Combinational Helpers (Zero inline 'automatic' for Vivado GUI)
@@ -1029,9 +1018,8 @@ module game_engine #(
   logic [1:0]  thud_sub_w;
   logic        thud_team_w;
 
-  // Single shared team-vision comparator muxed across 4 FSM states (saves ~240 LUTs!)
+  // Single shared team-vision comparator muxed across 6 FSM states (saves ~450 LUTs!)
   px_t         vis_ax_w, vis_ay_w, vis_bx_w, vis_by_w, vis_r_w, m_vr_w;
-  logic        vis_hit_w;
 
   always_comb begin
     m_vr_w = (m_cur_w.mtype == MINION_MELEE) ? VISION_MIN_MELEE_PX :
@@ -1063,6 +1051,18 @@ module game_engine #(
         vis_by_w = fp_to_px(heroes[0].y_fp);
       end
       vis_r_w = loop_idx[2] ? VISION_NEXUS_PX : VISION_TOWER_PX;
+    end else if (mf_state == MF_WANG_BURN) begin
+      vis_ax_w = fp_to_px(heroes[0].x_fp);
+      vis_ay_w = fp_to_px(heroes[0].y_fp);
+      vis_bx_w = burn_tx_w;
+      vis_by_w = burn_ty_w;
+      vis_r_w  = WANG_RMB_RADIUS_PX;
+    end else if (mf_state == MF_YANG_FSM) begin
+      vis_ax_w = fp_to_px(heroes[1].x_fp);
+      vis_ay_w = fp_to_px(heroes[1].y_fp);
+      vis_bx_w = ya_cand_x_w;
+      vis_by_w = ya_cand_y_w;
+      vis_r_w  = YANG_AA_RANGE_PX;
     end else if (mf_state == MF_BOSS_VANG) begin
       vis_ax_w = fp_to_px(vanguard.x_fp);
       vis_ay_w = fp_to_px(vanguard.y_fp);
@@ -1429,14 +1429,13 @@ module game_engine #(
   px_t         sc_ox_w, sc_oy_w, sc_mx_w, sc_my_w, sc_dx_w, sc_dy_w, sc_rad_w;
   team_e       sc_enemy_t_w;
   logic [1:0]  sc_t0_idx_w, sc_t1_idx_w;
-  logic [6:0]  sc_max7_w, sc_min7_w;
-  logic [7:0]  sc_oct8_w;
+  logic [7:0]  sc_max8_w, sc_min8_w;
+  logic [8:0]  sc_oct9_w;
   logic        sc_is_struct_w, sc_cand_valid_w, sc_hit_atk_w, sc_hit_dr_w;
   target_kind_e sc_cand_kind_w;
 
   // Single sequential Yang AA auto-aim comb helper (used inside MF_YANG_FSM loop_idx 0..6!)
   logic        ya_cand_valid_w, ya_in_rng_w;
-  px_t         ya_cand_x_w, ya_cand_y_w;
 
   always_comb begin
     sc_is_struct_w  = (mf_state == MF_TOWER_LOOP);
@@ -1548,12 +1547,12 @@ module game_engine #(
     sc_dx_w      = (sc_ox_w >= sc_mx_w) ? (sc_ox_w - sc_mx_w) : (sc_mx_w - sc_ox_w);
     sc_dy_w      = (sc_oy_w >= sc_my_w) ? (sc_oy_w - sc_my_w) : (sc_my_w - sc_oy_w);
     sc_max_d_w   = (sc_dx_w >= sc_dy_w) ? sc_dx_w : sc_dy_w;
-    sc_max7_w    = (sc_dx_w[6:0] >= sc_dy_w[6:0]) ? sc_dx_w[6:0] : sc_dy_w[6:0];
-    sc_min7_w    = (sc_dx_w[6:0] >= sc_dy_w[6:0]) ? sc_dy_w[6:0] : sc_dx_w[6:0];
-    sc_oct8_w    = {1'b0, sc_max7_w} + {3'b0, sc_min7_w[6:2]} + {4'b0, sc_min7_w[6:3]};
+    sc_max8_w    = (sc_dx_w[7:0] >= sc_dy_w[7:0]) ? sc_dx_w[7:0] : sc_dy_w[7:0];
+    sc_min8_w    = (sc_dx_w[7:0] >= sc_dy_w[7:0]) ? sc_dy_w[7:0] : sc_dx_w[7:0];
+    sc_oct9_w    = {1'b0, sc_max8_w} + {3'b0, sc_min8_w[7:2]} + {4'b0, sc_min8_w[7:3]};
     sc_hit_atk_w = sc_cand_valid_w && (sc_dx_w <= sc_rad_w) && (sc_dy_w <= sc_rad_w) &&
-                   (!sc_is_struct_w || (sc_oct8_w <= sc_rad_w[7:0]));
-    // Strict backdoor DR: matches exact circular Tower (80px) / Nexus (96px) attack range!
+                   (!sc_is_struct_w || (sc_oct9_w <= sc_rad_w[8:0]));
+    // Strict backdoor DR: matches exact circular Tower (128px) / Nexus (144px) attack range!
     sc_hit_dr_w  = sc_is_struct_w && sc_hit_atk_w;
 
     // Yang AA target priority mux: 0=Hero0, 1=Minion(latched), 2=Boss(dyy), 3=Vanguard(dyy), 4=T0, 5=T1, 6=N0
@@ -1569,9 +1568,7 @@ module game_engine #(
       5'd6: begin ya_cand_valid_w = nexus[0].alive;  ya_cand_x_w = NEXUS_1P_X; ya_cand_y_w = NEXUS_1P_Y; end
       default: ;
     endcase
-    ya_in_rng_w = heroes[1].alive && ya_cand_valid_w &&
-                  in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp),
-                           ya_cand_x_w, ya_cand_y_w, YANG_AA_RANGE_PX);
+    ya_in_rng_w = heroes[1].alive && ya_cand_valid_w && vis_hit_w;
   end
 
   // ==========================================================================
@@ -1900,22 +1897,10 @@ module game_engine #(
               if (arb_eff_dmg > 12'd0 &&
                   ((active_evt.src == DMG_SRC_HERO_1P && evt_hi == 1'b1) ||
                    (active_evt.src == DMG_SRC_HERO_2P && evt_hi == 1'b0))) begin
-                // Check only the 2 towers belonging to the attacked hero's team! (exact circle enforced in MF_TOWER_LOOP)
-                if (towers[evt_hi ? 2 : 0].alive &&
-                    in_range(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
-                             TOWER_X[evt_hi ? 2 : 0], TOWER_Y[evt_hi ? 2 : 0], TOWER_RANGE_PX)) begin
-                  towers[evt_hi ? 2 : 0].aggro_hero <= 1'b1;
-                end
-                if (towers[evt_hi ? 3 : 1].alive &&
-                    in_range(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
-                             TOWER_X[evt_hi ? 3 : 1], TOWER_Y[evt_hi ? 3 : 1], TOWER_RANGE_PX)) begin
-                  towers[evt_hi ? 3 : 1].aggro_hero <= 1'b1;
-                end
-                if (nexus[evt_hi].alive &&
-                    in_range(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
-                             evt_hi ? NEXUS_2P_X : NEXUS_1P_X, evt_hi ? NEXUS_2P_Y : NEXUS_1P_Y, NEXUS_RANGE_PX)) begin
-                  nexus[evt_hi].aggro_hero <= 1'b1;
-                end
+                // Flag aggro on attacked team's living structures; exact circle enforced & cleared in MF_TOWER_LOOP!
+                if (towers[evt_hi ? 2 : 0].alive) towers[evt_hi ? 2 : 0].aggro_hero <= 1'b1;
+                if (towers[evt_hi ? 3 : 1].alive) towers[evt_hi ? 3 : 1].aggro_hero <= 1'b1;
+                if (nexus[evt_hi].alive)          nexus[evt_hi].aggro_hero          <= 1'b1;
               end
 
               if (arb_killed_hero || evt_src_god_dmg_w) begin
@@ -2235,11 +2220,6 @@ module game_engine #(
                   heroes[h].hp  <= heroes[h].hp + ((h == 0) ? 14'd260 : 14'd200);
               end
 
-              heroes[h].aim_world_x <= (h == 0) ? screen_to_world_x(fp_to_px(heroes[0].x_fp), p1_in_eng.cursor_x)
-                                                : screen_to_world_x_p2(fp_to_px(heroes[1].x_fp), p2_in_eng.cursor_x);
-              heroes[h].aim_world_y <= (h == 0) ? screen_to_world_y(fp_to_px(heroes[0].y_fp), p1_in_eng.cursor_y)
-                                                : screen_to_world_y_p2(fp_to_px(heroes[1].y_fp), p2_in_eng.cursor_y);
-
               if (heroes[h].aa_cd  > 12'd0) heroes[h].aa_cd  <= heroes[h].aa_cd  - 12'd1;
               if (heroes[h].lmb_cd > 12'd0) heroes[h].lmb_cd <= heroes[h].lmb_cd - 12'd1;
               if (heroes[h].rmb_cd > 12'd0) heroes[h].rmb_cd <= heroes[h].rmb_cd - 12'd1;
@@ -2373,6 +2353,15 @@ module game_engine #(
                 end
               end
             end
+          end
+
+          // Time-multiplexed camera unprojection (P1 on cycle 0, P2 on cycle 1)
+          if (loop_idx == 5'd0) begin
+            heroes[0].aim_world_x <= s2w_wx_w;
+            heroes[0].aim_world_y <= s2w_wy_w;
+          end else if (loop_idx == 5'd1) begin
+            heroes[1].aim_world_x <= s2w_wx_w;
+            heroes[1].aim_world_y <= s2w_wy_w;
           end
 
           // Time-multiplexed medpack pickup check (1 pair/cycle via unified sc_*)

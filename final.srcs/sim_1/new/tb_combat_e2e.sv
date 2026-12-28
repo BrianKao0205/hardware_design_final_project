@@ -425,8 +425,26 @@ module tb_combat_e2e;
         $display("[FAIL] Wang empty-air AA wrongly consumed ammo (%0d -> %0d)", WANG_MAG_SIZE, state_pkt.heroes[0].ammo);
         errs++;
       end
-      // Now hit Tower 2 from 105 px away (verifies WANG_AA_RANGE_PX = 110) -> consumes 1 ammo!
-      u_eng.heroes[0].x_fp  = px_to_fp(TOWER_X[2]);
+      // Now hit Tower 2 from 105 px away (verifies Wang AA 88 + Tower R 26 = 114 px < Tower range 128) -> consumes 1 ammo!
+      // First verify Wang at 120 px misses Tower 2 (114 < 120 <= 128) so tank CANNOT outrange Tower!
+      u_eng.heroes[0].x_fp   = px_to_fp(TOWER_X[2]);
+      u_eng.heroes[0].y_fp   = px_to_fp(TOWER_Y[2] + 12'd120);
+      u_eng.heroes[0].aa_cd  = 12'd0;
+      u_eng.heroes[0].hp     = 14'd2600;
+      u_eng.towers[2].atk_cd = 12'd0;
+      w_ammo0 = state_pkt.heroes[0].ammo;
+      p1_in.mouse_m = 1'b1;
+      step_frames(1);
+      p1_in.mouse_m = 1'b0;
+      if (state_pkt.heroes[0].ammo !== w_ammo0) begin
+        $display("[FAIL] Wang AA at 120px wrongly hit Tower 2 (should miss outside 114px)! ammo %0d->%0d", w_ammo0, state_pkt.heroes[0].ammo);
+        errs++;
+      end
+      step_frames(16);
+      if (u_eng.heroes[0].hp >= 14'd2600) begin
+        $display("[FAIL] Tower 2 (range=128) did not shoot Wang at 120px! hp=%0d", u_eng.heroes[0].hp);
+        errs++;
+      end
       u_eng.heroes[0].y_fp  = px_to_fp(TOWER_Y[2] + 12'd105);
       u_eng.heroes[0].aa_cd = 12'd0;
       w_ammo0 = state_pkt.heroes[0].ammo;
@@ -651,17 +669,17 @@ module tb_combat_e2e;
         errs++;
       end
 
-      // 3b) Yang Lv.15 AA vs Tower 0 with 2P minion at 90 px (OUTSIDE 80px circle, inside old 96px square)
-      //     First confirm exact 90px Y-axis minion keeps no_minion_dr=1; then place at diagonal
-      //     (+90, -90) (inside old 96px Chebyshev square, stays >80px even after walking during flight)
-      //     and verify Yang AA STILL deals exact 7 dmg!
+      // 3b) Yang Lv.15 AA vs Tower 0 with 2P minion at 136 px (OUTSIDE 128px circle)
+      //     First confirm exact 136px Y-axis minion keeps no_minion_dr=1; then place at diagonal
+      //     (+120, -120) (inside 128px Chebyshev square, oct_dist=165 > 128 circle!)
+      //     and verify Yang AA STILL deals exact 7 dmg! Also confirm Yang at 160 px safely outranges Tower 0!
       tb_m_tmp        = '0;
       tb_m_tmp.active = 1'b1;
       tb_m_tmp.team   = TEAM_2P;
       tb_m_tmp.lane   = LANE_LEFT;
       tb_m_tmp.mtype  = MINION_MELEE;
       tb_m_tmp.x_fp   = px_to_fp(TOWER_X[0]);
-      tb_m_tmp.y_fp   = px_to_fp(TOWER_Y[0] - 12'd90);
+      tb_m_tmp.y_fp   = px_to_fp(TOWER_Y[0] - 12'd136);
       tb_m_tmp.hp     = 14'd800;
       tb_m_tmp.max_hp = 14'd800;
       tb_m_flat = tb_m_tmp;
@@ -670,21 +688,29 @@ module tb_combat_e2e;
       u_eng.towers[0].hp   = TOWER_MAX_HP;
       step_frames(1); // Refresh no_minion_dr (must STAY 1!)
       if (u_eng.towers[0].no_minion_dr !== 1'b1) begin
-        $display("[FAIL] Tower no_minion_dr dropped with minion at exact 90px! dr=%0b", u_eng.towers[0].no_minion_dr);
+        $display("[FAIL] Tower no_minion_dr dropped with minion at exact 136px! dr=%0b", u_eng.towers[0].no_minion_dr);
         errs++;
       end
-      tb_m_tmp.x_fp        = px_to_fp(TOWER_X[0] + 12'd90);
-      tb_m_tmp.y_fp        = px_to_fp(TOWER_Y[0] - 12'd90);
+      tb_m_tmp.x_fp        = px_to_fp(TOWER_X[0] + 12'd120);
+      tb_m_tmp.y_fp        = px_to_fp(TOWER_Y[0] - 12'd120);
       tb_m_flat            = tb_m_tmp;
       u_eng.minions_ram[5] = tb_m_flat[$bits(minion_state_t)-2:0];
-      u_eng.heroes[1].aa_cd = 12'd0;
-      u_eng.towers[0].hp    = TOWER_MAX_HP;
+      u_eng.heroes[1].x_fp   = px_to_fp(TOWER_X[0]);
+      u_eng.heroes[1].y_fp   = px_to_fp(TOWER_Y[0] - 12'd160);
+      u_eng.heroes[1].hp     = 14'd3940;
+      u_eng.heroes[1].aa_cd  = 12'd0;
+      u_eng.towers[0].atk_cd = 12'd0;
+      u_eng.towers[0].hp     = TOWER_MAX_HP;
       t_before = TOWER_MAX_HP;
       step_frames(1);
-      p2_in.mouse_m = 1'b1; step_frames(1); p2_in.mouse_m = 1'b0; step_frames(16);
+      p2_in.mouse_m = 1'b1; step_frames(1); p2_in.mouse_m = 1'b0; step_frames(22);
       if (u_eng.towers[0].no_minion_dr !== 1'b1 || (t_before - u_eng.towers[0].hp) !== 14'd7) begin
-        $display("[FAIL] Yang Lv.15 AA vs Tower (minion in old 96px sq, outside 80px circle) dr=%0b dealt=%0d (exp 1, 7)",
+        $display("[FAIL] Yang Lv.15 AA vs Tower (diag minion outside 128px circle) dr=%0b dealt=%0d (exp 1, 7)",
                  u_eng.towers[0].no_minion_dr, t_before - u_eng.towers[0].hp);
+        errs++;
+      end
+      if (u_eng.heroes[1].hp < 14'd3940) begin
+        $display("[FAIL] Tower 0 (range=128) wrongly hit Yang at 160px! yang_hp=%0d", u_eng.heroes[1].hp);
         errs++;
       end
 

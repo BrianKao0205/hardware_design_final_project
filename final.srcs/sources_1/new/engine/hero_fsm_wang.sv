@@ -92,7 +92,7 @@ module hero_fsm_wang (
       4'd8:    begin chk_tx = TOWER_X[3]; chk_ty = TOWER_Y[3]; chk_r = WANG_AA_RANGE_PX + HITBOX_TOWER_R; end
       default: begin chk_tx = NEXUS_2P_X; chk_ty = NEXUS_2P_Y; chk_r = WANG_AA_RANGE_PX + HITBOX_NEXUS_R; end
     endcase
-    chk_hit_w = in_range(wx, wy, chk_tx, chk_ty, chk_r);
+    chk_hit_w = in_circle(wx, wy, chk_tx, chk_ty, chk_r);
 
     in_yang_dash = in_mask_r[0];
     in_boss_dash = in_mask_r[1];

@@ -170,13 +170,16 @@ module lane_unit_ctrl (
   // --------------------------------------------------------------------------
   // 1. Minion Target Acquisition & Movement
   // --------------------------------------------------------------------------
-  px_t          m_range_px, m_best_x, m_best_y, m_nx_x, m_nx_y;
-  logic         m_tgt_found, m_in_atk_rng;
+  px_t          m_range_px, m_best_x, m_best_y, m_nx_x, m_nx_y, cur_wp_x_w, cur_wp_y_w;
+  logic         m_tgt_found, m_in_atk_rng, sh_circ_hit_w;
   target_kind_e m_best_kind;
   logic [4:0]   m_best_idx;
   spx_t         m_dx, m_dy;
   logic [11:0]  m_adx, m_ady;
   fp_px_t       m_sx_fp, m_sy_fp;
+
+  assign cur_wp_x_w = wp_x(m_in.team, m_in.lane, m_in.waypoint_idx);
+  assign cur_wp_y_w = wp_y(m_in.team, m_in.lane, m_in.waypoint_idx);
 
   always_comb begin
     m_range_px   = (m_in.mtype == MINION_MELEE)  ? MELEE_RANGE_PX  :
@@ -188,8 +191,8 @@ module lane_unit_ctrl (
     m_in_atk_rng = 1'b0;
     m_best_kind  = TGT_NONE;
     m_best_idx   = 5'd0;
-    m_best_x     = (m_in.waypoint_idx >= 3'd7) ? m_nx_x : wp_x(m_in.team, m_in.lane, m_in.waypoint_idx);
-    m_best_y     = (m_in.waypoint_idx >= 3'd7) ? m_nx_y : wp_y(m_in.team, m_in.lane, m_in.waypoint_idx);
+    m_best_x     = (m_in.waypoint_idx >= 3'd7) ? m_nx_x : cur_wp_x_w;
+    m_best_y     = (m_in.waypoint_idx >= 3'd7) ? m_nx_y : cur_wp_y_w;
     m_dx         = 13'sd0;
     m_dy         = 13'sd0;
     m_adx        = 12'd0;
@@ -215,8 +218,8 @@ module lane_unit_ctrl (
         m_best_y    = scan_hit_y;
       end
 
-      // Strict attack range check: Cannon (64 px) & Ranged (56 px) < Tower 5-tile (80 px) circle!
-      m_in_atk_rng = m_tgt_found && in_circle(mx, my, m_best_x, m_best_y, m_range_px);
+      // Strict attack range check via single shared in_circle comparator
+      m_in_atk_rng = m_tgt_found && sh_circ_hit_w;
 
       if (m_in_atk_rng) begin
         if (m_in.atk_cd == 12'd0) begin
@@ -276,22 +279,28 @@ module lane_unit_ctrl (
     end
   end
 
-  assign m_wp_x_out = wp_x(m_in.team, m_in.lane, m_in.waypoint_idx);
-  assign m_wp_y_out = wp_y(m_in.team, m_in.lane, m_in.waypoint_idx);
+  assign m_wp_x_out = cur_wp_x_w;
+  assign m_wp_y_out = cur_wp_y_w;
 
   // --------------------------------------------------------------------------
-  // 2. Tower (5-tile circle = 80 px) & Nexus (6-tile circle = 96 px, stronger)
+  // 2. Tower (8-tile circle = 128 px) & Nexus (9-tile circle = 144 px, stronger)
   // --------------------------------------------------------------------------
   px_t  t_hx, t_hy, t_min_x, t_min_y;
   logic t_min_in_rng, t_hero_in_rng;
   dmg_t t_eff_hero_dmg, t_eff_min_dmg;
 
+  assign sh_circ_hit_w = in_circle(is_struct_mode ? tx : mx,
+                                   is_struct_mode ? ty : my,
+                                   is_struct_mode ? t_hx : m_best_x,
+                                   is_struct_mode ? t_hy : m_best_y,
+                                   is_struct_mode ? t_rng_w : m_range_px);
+
   always_comb begin
     t_hx           = fp_to_px(heroes[t_enemy_t].x_fp);
     t_hy           = fp_to_px(heroes[t_enemy_t].y_fp);
     // Respects bush invisibility AND circular attack range!
-    t_hero_in_rng  = heroes[t_enemy_t].alive && hero_visible_to_enemy[t_enemy_t] &&
-                     in_circle(tx, ty, t_hx, t_hy, t_rng_w);
+    t_hero_in_rng  = is_struct_mode && heroes[t_enemy_t].alive && hero_visible_to_enemy[t_enemy_t] &&
+                     sh_circ_hit_w;
     t_eff_hero_dmg = is_nexus_w ? (t_hero_dmg + NEXUS_HERO_BONUS_DMG) : t_hero_dmg;
     t_eff_min_dmg  = is_nexus_w ? NEXUS_MINION_DMG : TOWER_MINION_DMG;
 

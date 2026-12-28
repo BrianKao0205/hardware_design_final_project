@@ -307,17 +307,17 @@ package game_pkg;
   localparam int      NEXUS_DR_2TOWER_PCT     = 95;
   localparam int      NEXUS_DR_1TOWER_PCT     = 85;
   localparam int      NEXUS_DR_0TOWER_PCT     = 0;
-  localparam px_t     NO_MINION_RADIUS_PX     = 12'd96;   // 6 tiles backdoor radius
+  localparam px_t     NO_MINION_RADIUS_PX     = 12'd128;  // 8 tiles backdoor radius (matches Tower range)
   localparam int      NO_MINION_DR_PCT        = 95;
-  localparam px_t     NEXUS_RANGE_PX          = 12'd96;   // 6 tiles circle
+  localparam px_t     NEXUS_RANGE_PX          = 12'd144;  // 9 tiles circle (zero overlap w/ towers)
   localparam tick12_t NEXUS_ATK_CD_TICKS      = 12'd54;   // 0.9s (faster than Tower)
   localparam dmg_t    NEXUS_MINION_DMG        = 12'd260;  // Higher than Tower (220)
   localparam dmg_t    NEXUS_HERO_BONUS_DMG    = 12'd100;  // +100 over Tower (500/660/820/980)
 
-  // --- 02 Towers: 高為元 (5-tile radius circle = 80 px) ---
+  // --- 02 Towers: 高為元 (8-tile radius circle = 128 px, zero overlap!) ---
   localparam hp_t     TOWER_MAX_HP            = 14'd4000;
   localparam dmg_t    HERO_STRUCT_AA_DMG      = 12'd150;  // Fixed hero AA dmg vs Tower/Nexus (independent of level)
-  localparam px_t     TOWER_RANGE_PX          = 12'd80;   // 5 tiles * 16 px = 80 px circle
+  localparam px_t     TOWER_RANGE_PX          = 12'd128;  // 8 tiles * 16 px = 128 px circle
   localparam tick12_t TOWER_ATK_CD_TICKS      = 12'd60;   // 1.0s
   localparam fp_px_t  TOWER_PROJ_SPD_FP       = 16'd160;  // 10.0 px/f
   localparam dmg_t    TOWER_MINION_DMG        = 12'd220;
@@ -359,7 +359,7 @@ package game_pkg;
   localparam fp_px_t  WANG_SPD_FP             = 16'd51;   // ~3.2 px/f
   localparam tick12_t WANG_OOC_TICKS          = 12'd300;  // 5.0s
   localparam tick12_t WANG_AA_CD_TICKS        = 12'd45;   // 0.75s
-  localparam px_t     WANG_AA_RANGE_PX        = 12'd110;
+  localparam px_t     WANG_AA_RANGE_PX        = 12'd88;   // Tank < Tower(128)/Nexus(144) < Yang(200)
   localparam tick12_t WANG_AA3_CD_REDUCE      = 12'd60;   // -1.0s LMB CD
   localparam logic [2:0] WANG_MAG_SIZE        = 3'd6;     // 6 charges on LED0-5 (SW0-7 reload)
   localparam tick12_t WANG_RELOAD_TICKS       = 12'd72;   // 1.2s

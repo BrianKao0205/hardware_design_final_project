@@ -1235,9 +1235,16 @@ module vga_renderer #(
   end
 
   // Minimap active-display temps (tiny 1-cycle lookup from mm_fb_s1 + mm_tile_s1!)
-  logic [5:0]         mm_x_c, mm_xw_c;
-  logic [6:0]         mm_y_c, mm_yw_c;
-  logic               mm_same_bush_c, mm_vis_c;
+  logic [5:0]         mm_x_c, mm_xw_c, bush_col_c;
+  logic [6:0]         mm_y_c, mm_yw_c, bush_row_c;
+  logic               mm_same_bush_c, mm_vis_c, in_mm_box_c, disp_same_bush_c;
+
+  // Structure attack-range circle temps (single shared 9-bit DSP r2 -> zero overlap!)
+  logic               str_rng_hit_c, str_rng_is_nex_c, str_rng_ally_c;
+  logic signed [12:0] str_dx_s, str_dy_s;
+  logic signed [8:0]  str_dx9_s, str_dy9_s;
+  logic [16:0]        str_r2_w;
+  px_t                str_cx_v, str_cy_v;
 
   // Level badge & text rendering temps
   logic [3:0]         lv_dx_c, lv_dy_c, lv_val_c, lv_ones_c;
@@ -1439,7 +1446,7 @@ module vga_renderer #(
     hfx_rad_c = 8'd20;
     if (hfx_sel_c == 2'd1) begin
       if (state.heroes[0].anim_state == ANIM_AA)
-        hfx_rad_c = 8'd44 + {2'd0, (3'd7 - w_anim_rem_c), 3'd0} + {5'd0, (3'd7 - w_anim_rem_c)}; // 44..107 px expanding AA wave
+        hfx_rad_c = 8'd32 + {2'd0, (3'd7 - w_anim_rem_c), 3'd0}; // 32..88 px expanding AA wave (matches 88 px range!)
       else
         hfx_rad_c = {1'b0, 7'd24 + {2'd0, (3'd7 - w_anim_rem_c), 2'd0}};
     end else if (hfx_sel_c == 2'd2) begin
@@ -1456,6 +1463,51 @@ module vga_renderer #(
         hfx_rad_c = {1'b0, 7'd10 + {2'd0, y_anim_rem_c}};
       else
         hfx_rad_c = {1'b0, 7'd10 + {1'b0, (5'd15 - y_anim_rem_c), 1'b0}};
+    end
+
+    // Structure attack-range circle selector (4 alive towers R=128, 2 alive nexuses R=144; zero overlap!)
+    str_rng_hit_c    = 1'b0;
+    str_rng_is_nex_c = 1'b0;
+    str_rng_ally_c   = 1'b0;
+    str_dx_s         = 13'sd0;
+    str_dy_s         = 13'sd0;
+    str_dx9_s        = 9'sd0;
+    str_dy9_s        = 9'sd0;
+    str_cx_v         = 12'd0;
+    str_cy_v         = 12'd0;
+    if (state.phase == PHASE_PLAY) begin
+      for (int st = 0; st < NUM_TOWERS; st++) begin
+        if (!str_rng_hit_c && state.towers[st].alive) begin
+          str_cx_v = to_vx(TOWER_X[st]);
+          str_cy_v = to_vy(TOWER_Y[st]);
+          str_dx_s = $signed({1'b0, wx_s1}) - $signed({1'b0, str_cx_v});
+          str_dy_s = $signed({1'b0, wy_s1}) - $signed({1'b0, str_cy_v});
+          if (str_dx_s >= -13'sd132 && str_dx_s <= 13'sd132 &&
+              str_dy_s >= -13'sd132 && str_dy_s <= 13'sd132) begin
+            str_rng_hit_c    = 1'b1;
+            str_rng_is_nex_c = 1'b0;
+            str_rng_ally_c   = ((st < 2) ? TEAM_1P : TEAM_2P) == VIEWER_TEAM;
+            str_dx9_s        = str_dx_s[8:0];
+            str_dy9_s        = str_dy_s[8:0];
+          end
+        end
+      end
+      for (int sn = 0; sn < NUM_NEXUS; sn++) begin
+        if (!str_rng_hit_c && (state.nexus_hp[sn] > 12'd0)) begin
+          str_cx_v = to_vx((sn == 0) ? NEXUS_1P_X : NEXUS_2P_X);
+          str_cy_v = to_vy((sn == 0) ? NEXUS_1P_Y : NEXUS_2P_Y);
+          str_dx_s = $signed({1'b0, wx_s1}) - $signed({1'b0, str_cx_v});
+          str_dy_s = $signed({1'b0, wy_s1}) - $signed({1'b0, str_cy_v});
+          if (str_dx_s >= -13'sd148 && str_dx_s <= 13'sd148 &&
+              str_dy_s >= -13'sd148 && str_dy_s <= 13'sd148) begin
+            str_rng_hit_c    = 1'b1;
+            str_rng_is_nex_c = 1'b1;
+            str_rng_ally_c   = ((sn == 0) ? TEAM_1P : TEAM_2P) == VIEWER_TEAM;
+            str_dx9_s        = str_dx_s[8:0];
+            str_dy9_s        = str_dy_s[8:0];
+          end
+        end
+      end
     end
 
     // Yang LMB "森圖爾特的死亡綻放" 320px Sniper Corridor / Hold-LMB Preview Sightline / MMB+RMB Warp Ribbon inputs
@@ -1525,9 +1577,10 @@ module vga_renderer #(
   end
 
   // --------------------------------------------------------------------------
-  // 9 Explicit Shared DSP48E1 Units (zero LUT multiplier bloat!)
+  // 10 Explicit Shared DSP48E1 Units (zero LUT multiplier bloat!)
   // --------------------------------------------------------------------------
   vfx_dsp_r2   #(.W(9))  u_dsp_self_r2  (.dx(self_dx9_s),      .dy(self_dy9_s),      .r2(self_r2_w));
+  vfx_dsp_r2   #(.W(9))  u_dsp_str_r2   (.dx(str_dx9_s),       .dy(str_dy9_s),       .r2(str_r2_w));
   vfx_dsp_r2   #(.W(9))  u_dsp_aoe_r2   (.dx(aoe_dx9_s),       .dy(aoe_dy9_s),       .r2(aoe_r2_w));
   vfx_dsp_r2   #(.W(8))  u_dsp_hfx_r2   (.dx(hfx_dx8_s),       .dy(hfx_dy8_s),       .r2(hfx_r2_w));
   vfx_dsp_proj #(.W(8))  u_dsp_wdir     (.dx(hfx_dx8_s),       .dy(hfx_dy8_s),       .ux(aim_uwx_r),  .uy(aim_uwy_r),  .along(wdir_along_w),  .perp(wdir_perp_w));
@@ -1924,11 +1977,17 @@ module vga_renderer #(
       gfx_blend_c = 2'd3; // 85 px preview ring when holding Wang RMB
     end else if (!gfx_hit_c && state.phase == PHASE_PLAY && state.heroes[VIEWER_IDX].alive &&
                  !state.heroes[VIEWER_IDX].blinded && self_in_r2_c &&
-                 ((VIEWER_IDX == 1'b0) ? (self_r2_c >= 17'd11881 && self_r2_c <= 17'd12321)
+                 ((VIEWER_IDX == 1'b0) ? (self_r2_c >= 17'd7569 && self_r2_c <= 17'd7921)
                                        : (self_r2_c >= 17'd39601 && self_r2_c <= 17'd40401))) begin
       gfx_hit_c   = 1'b1;
       gfx_rgb_c   = 12'h99A;
-      gfx_blend_c = 2'd1; // Permanent thin gray AA-range ring (110 px Wang / 200 px Yang)
+      gfx_blend_c = 2'd1; // Permanent thin gray AA-range ring (88 px Wang / 200 px Yang)
+    end else if (!gfx_hit_c && str_rng_hit_c &&
+                 (str_rng_is_nex_c ? (str_r2_w >= 17'd20449 && str_r2_w <= 17'd21025)
+                                   : (str_r2_w >= 17'd16129 && str_r2_w <= 17'd16641))) begin
+      gfx_hit_c   = 1'b1;
+      gfx_rgb_c   = str_rng_ally_c ? 12'h3BF : 12'hF22;
+      gfx_blend_c = 2'd1; // Blue (ally) / Red (enemy) Tower 128px & Nexus 144px attack-range ring
     end
 
     // ------------------------------------------------------------------------
@@ -1988,20 +2047,20 @@ module vga_renderer #(
         w_perp_px       = wdir_perp_abs_c[12:5];
 
         if (state.heroes[0].anim_state == ANIM_AA) begin
-          // Expanding full-range 360-deg AA melee shockwave ring (44..107 px)
+          // Expanding full-range 360-deg AA melee shockwave ring (32..88 px)
           if (hfx_r2_c >= hfx_r1_lo2_c && hfx_r2_c <= hfx_r1_hi2_c) begin
             ffx_hit_c   = 1'b1;
             ffx_rgb_c   = (state.heroes[0].respawn_sec[1:0] == 2'd0) ? 12'hFFA : 12'h7FF;
             ffx_blend_c = 2'd3;
           end
-          // Wide Crescent Moon Blade Sweep reaching Wang's full 110 px AA range
+          // Wide Crescent Moon Blade Sweep reaching Wang's full 88 px AA range
           w_cres_lhs_s = $signed({1'b0, hfx_r2_c}) + ($signed({{7{w_along_px[8]}}, w_along_px}) <<< 5);
           if (state.heroes[0].respawn_sec[1:0] == 2'd0) begin
-            // Empowered 3rd-Hit Solar-Gold Cleave (R_out=108 px)
-            if (w_along_px >= -9'sd8 && hfx_r2_c <= 15'd11664 && w_cres_lhs_s >= 16'sd7488) begin
-              if (hfx_r2_c >= 15'd9801) begin
+            // Empowered 3rd-Hit Solar-Gold Cleave (R_out=88 px)
+            if (w_along_px >= -9'sd8 && hfx_r2_c <= 15'd7744 && w_cres_lhs_s >= 16'sd4864) begin
+              if (hfx_r2_c >= 15'd6400) begin
                 ffx_hit_c = 1'b1; ffx_rgb_c = 12'hFFA; ffx_blend_c = 2'd3;
-              end else if (w_cres_lhs_s >= 16'sd8400) begin
+              end else if (w_cres_lhs_s >= 16'sd5600) begin
                 ffx_hit_c = 1'b1; ffx_rgb_c = 12'hFA1; ffx_blend_c = 2'd3;
               end else begin
                 ffx_hit_c = 1'b1; ffx_rgb_c = 12'hF41; ffx_blend_c = 2'd1;
@@ -2011,9 +2070,9 @@ module vga_renderer #(
               end
             end
           end else begin
-            // Normal AA 1-2 Ice-Cyan Crescent Slash (R_out=98 px)
-            if (w_along_px >= -9'sd8 && hfx_r2_c <= 15'd9604 && w_cres_lhs_s >= 16'sd6144) begin
-              if (hfx_r2_c >= 15'd7921) begin
+            // Normal AA 1-2 Ice-Cyan Crescent Slash (R_out=84 px)
+            if (w_along_px >= -9'sd8 && hfx_r2_c <= 15'd7056 && w_cres_lhs_s >= 16'sd4352) begin
+              if (hfx_r2_c >= 15'd5776) begin
                 ffx_hit_c = 1'b1; ffx_rgb_c = 12'hEFF; ffx_blend_c = 2'd3;
               end else begin
                 ffx_hit_c = 1'b1; ffx_rgb_c = 12'h3DF; ffx_blend_c = 2'd1;
@@ -2591,16 +2650,24 @@ module vga_renderer #(
       end
     end
 
-    // Compute live Main-Screen Fog of War visibility (0 extra BRAM, reuses mm_fb_ram Port B!)
-    w_xw_s1       = VIEW_FLIP ? (12'd1023 - wx_s1) : wx_s1;
-    w_yw_s1       = VIEW_FLIP ? (12'd1535 - wy_s1) : wy_s1;
-    w_same_bush_c = state.heroes[VIEWER_IDX].alive &&
-                    (state.heroes[VIEWER_IDX].bush_id != 3'd0) &&
-                    (mm_tile_s1 == T_BUSH) &&
-                    (calc_bush_id(T_BUSH, w_xw_s1[9:4], w_yw_s1[10:4]) == state.heroes[VIEWER_IDX].bush_id);
-    w_self_circ_c = state.heroes[VIEWER_IDX].alive && !state.heroes[VIEWER_IDX].blinded &&
-                    self_in_r2_c && (self_r2_c <= 17'd20736) && ((mm_tile_s1 != T_BUSH) || w_same_bush_c);
-    world_in_vis_c = (state.phase != PHASE_PLAY) || (mm_fb_s1[3] && ((mm_tile_s1 != T_BUSH) || w_same_bush_c)) || w_self_circ_c;
+    // Single shared calc_bush_id for Main Screen & Minimap (mutually exclusive pixels!)
+    w_xw_s1          = VIEW_FLIP ? (12'd1023 - wx_s1) : wx_s1;
+    w_yw_s1          = VIEW_FLIP ? (12'd1535 - wy_s1) : wy_s1;
+    in_mm_box_c      = (vc_s1 >= 10'd23 && vc_s1 <= 10'd120 && hc_s1 >= 10'd7 && hc_s1 <= 10'd72);
+    mm_x_c           = hc_s1 - 10'd8;  // 0..63 inside minimap
+    mm_y_c           = vc_s1 - 10'd24; // 0..95 inside minimap
+    mm_xw_c          = VIEW_FLIP ? (6'd63 - mm_x_c) : mm_x_c;
+    mm_yw_c          = VIEW_FLIP ? (7'd95 - mm_y_c) : mm_y_c;
+    bush_col_c       = in_mm_box_c ? mm_xw_c : w_xw_s1[9:4];
+    bush_row_c       = in_mm_box_c ? mm_yw_c : w_yw_s1[10:4];
+    disp_same_bush_c = state.heroes[VIEWER_IDX].alive &&
+                       (state.heroes[VIEWER_IDX].bush_id != 3'd0) &&
+                       (mm_tile_s1 == T_BUSH) &&
+                       (calc_bush_id(T_BUSH, bush_col_c, bush_row_c) == state.heroes[VIEWER_IDX].bush_id);
+    w_same_bush_c    = disp_same_bush_c;
+    w_self_circ_c    = state.heroes[VIEWER_IDX].alive && !state.heroes[VIEWER_IDX].blinded &&
+                       self_in_r2_c && (self_r2_c <= 17'd20736) && ((mm_tile_s1 != T_BUSH) || w_same_bush_c);
+    world_in_vis_c   = (state.phase != PHASE_PLAY) || (mm_fb_s1[3] && ((mm_tile_s1 != T_BUSH) || w_same_bush_c)) || w_self_circ_c;
 
     // ------------------------------------------------------------------------
     // D. Floating Small Red Damage Numbers (-NNN) (two-phase: minimal loop + 1 post-decode)
@@ -2792,14 +2859,7 @@ module vga_renderer #(
         mm_y_c    = vc_s1 - 10'd24;
         hud_rgb_c = ((((mm_x_c ^ mm_y_c) + state.frame_seq[5:0]) & 6'h07) == 6'd0) ? 12'h511 : 12'h101;
       end else begin
-        mm_x_c         = hc_s1 - 10'd8;  // 0..63
-        mm_y_c         = vc_s1 - 10'd24; // 0..95
-        mm_xw_c        = VIEW_FLIP ? (6'd63 - mm_x_c) : mm_x_c;
-        mm_yw_c        = VIEW_FLIP ? (7'd95 - mm_y_c) : mm_y_c;
-        mm_same_bush_c = state.heroes[VIEWER_IDX].alive &&
-                         (state.heroes[VIEWER_IDX].bush_id != 3'd0) &&
-                         (mm_tile_s1 == T_BUSH) &&
-                         (calc_bush_id(T_BUSH, mm_xw_c, mm_yw_c) == state.heroes[VIEWER_IDX].bush_id);
+        mm_same_bush_c = disp_same_bush_c;
         mm_vis_c       = mm_fb_s1[3] && ((mm_tile_s1 != T_BUSH) || mm_same_bush_c);
 
         // Priority: Camera Viewport Box (1px white) > Allied/Enemy Hero > Both Teams Alive Towers/Nexus > Boss/Minions > Real Terrain

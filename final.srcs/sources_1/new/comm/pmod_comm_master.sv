@@ -34,8 +34,9 @@ module pmod_comm_master #(
     end
   end
 
-  // TX Path: 238-byte game_state_pkt_t MSB-first shift register + live XOR
-  logic [STATE_PKT_BITS-1:0] tx_shreg;
+  // TX Path: Direct byte-indexed read from stable state_pkt_in + live XOR (saves 1,904 FFs & muxes!)
+  logic [STATE_PKT_BITS-1:0] tx_pkt_flat;
+  logic [7:0]                tx_pkt_bytes [0:STATE_PKT_BYTES-1];
   logic [8:0]                tx_byte_cnt;
   logic [7:0]                tx_xor;
   logic                      tx_active;
@@ -43,7 +44,12 @@ module pmod_comm_master #(
   logic [7:0]                uart_tx_data;
   logic [7:0]                tx_cur_byte;
 
-  assign tx_cur_byte = tx_shreg[STATE_PKT_BITS-1 -: 8];
+  assign tx_pkt_flat = state_pkt_in;
+  always_comb begin
+    for (int i = 0; i < STATE_PKT_BYTES; i++)
+      tx_pkt_bytes[i] = tx_pkt_flat[STATE_PKT_BITS-1 - i*8 -: 8];
+    tx_cur_byte = (tx_byte_cnt == 9'd0) ? PKT_SYNC_STATE : tx_pkt_bytes[tx_byte_cnt];
+  end
 
   uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_tx (
     .clk      (clk),
@@ -58,7 +64,6 @@ module pmod_comm_master #(
 
   always_ff @(posedge clk or negedge loc_rst2) begin
     if (!loc_rst2) begin
-      tx_shreg      <= '0;
       tx_byte_cnt   <= 9'd0;
       tx_xor        <= 8'h00;
       tx_active     <= 1'b0;
@@ -69,11 +74,9 @@ module pmod_comm_master #(
 
       if (!tx_active) begin
         if (send_state_pulse) begin
-          tx_shreg                        <= state_pkt_in;
-          tx_shreg[STATE_PKT_BITS-1 -: 8] <= PKT_SYNC_STATE;
-          tx_byte_cnt                     <= 9'd0;
-          tx_xor                          <= 8'h00;
-          tx_active                       <= 1'b1;
+          tx_byte_cnt <= 9'd0;
+          tx_xor      <= 8'h00;
+          tx_active   <= 1'b1;
         end
       end else if (uart_tx_ready && !uart_tx_valid) begin
         if (tx_byte_cnt == STATE_PKT_BYTES[8:0] - 9'd1) begin
@@ -84,7 +87,6 @@ module pmod_comm_master #(
           uart_tx_data  <= tx_cur_byte;
           uart_tx_valid <= 1'b1;
           tx_xor        <= tx_xor ^ tx_cur_byte;
-          tx_shreg      <= {tx_shreg[STATE_PKT_BITS-9:0], 8'h00};
           tx_byte_cnt   <= tx_byte_cnt + 9'd1;
         end
       end

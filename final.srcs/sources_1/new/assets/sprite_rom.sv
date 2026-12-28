@@ -68,14 +68,28 @@ module sprite_rom (
     $readmemh("spr_min_b.mem",        rom_min_b);
   end
 
-  // Exact HW BC1 /3 interpolation: ((2*a + b + 1) * 171) >> 9 == (2*a + b + 1) / 3 for 0..15
+  // Exact HW BC1 /3 interpolation via 6-bit->4-bit LUT (0 multipliers!)
+  // s = 2*a + b + 1 in [1..46] -> floor(s / 3) in [0..15]
   function automatic logic [3:0] bc_lerp3(input logic [3:0] a, input logic [3:0] b);
-    logic [5:0]  s;
-    logic [13:0] prod;
+    logic [5:0] s;
     begin
-      s        = {1'b0, a, 1'b0} + {2'b0, b} + 6'd1;
-      prod     = s * 14'd171;
-      bc_lerp3 = prod[12:9];
+      s = {1'b0, a, 1'b0} + {2'b0, b} + 6'd1;
+      if      (s >= 6'd45) bc_lerp3 = 4'd15;
+      else if (s >= 6'd42) bc_lerp3 = 4'd14;
+      else if (s >= 6'd39) bc_lerp3 = 4'd13;
+      else if (s >= 6'd36) bc_lerp3 = 4'd12;
+      else if (s >= 6'd33) bc_lerp3 = 4'd11;
+      else if (s >= 6'd30) bc_lerp3 = 4'd10;
+      else if (s >= 6'd27) bc_lerp3 = 4'd9;
+      else if (s >= 6'd24) bc_lerp3 = 4'd8;
+      else if (s >= 6'd21) bc_lerp3 = 4'd7;
+      else if (s >= 6'd18) bc_lerp3 = 4'd6;
+      else if (s >= 6'd15) bc_lerp3 = 4'd5;
+      else if (s >= 6'd12) bc_lerp3 = 4'd4;
+      else if (s >= 6'd9)  bc_lerp3 = 4'd3;
+      else if (s >= 6'd6)  bc_lerp3 = 4'd2;
+      else if (s >= 6'd3)  bc_lerp3 = 4'd1;
+      else                 bc_lerp3 = 4'd0;
     end
   endfunction
 
@@ -91,16 +105,17 @@ module sprite_rom (
     boss_4b_c     = rom_boss4[{slot_in[0], px_y_in[5:1], px_x_in[5:1]}];
   end
 
-  // Procedural 16x16 Medpack & Projectile combinational helper (Stage 1)
-  logic signed [4:0] pdx, pdy;
-  logic [7:0]        pr2;
+  // Procedural 16x16 Medpack & Projectile combinational helper (Stage 1, 0 multipliers!)
+  logic [3:0]        pad_x, pad_y, pmx;
+  logic [4:0]        psum;
   logic              proc_op_c;
   logic [11:0]       proc_rgb_c;
 
   always_comb begin
-    pdx        = $signed({1'b0, px_x_in[3:0]}) - 5'sd8;
-    pdy        = $signed({1'b0, px_y_in[3:0]}) - 5'sd8;
-    pr2        = (pdx * pdx) + (pdy * pdy);
+    pad_x      = (px_x_in[3:0] >= 4'd8) ? (px_x_in[3:0] - 4'd8) : (4'd8 - px_x_in[3:0]);
+    pad_y      = (px_y_in[3:0] >= 4'd8) ? (px_y_in[3:0] - 4'd8) : (4'd8 - px_y_in[3:0]);
+    pmx        = (pad_x >= pad_y) ? pad_x : pad_y;
+    psum       = {1'b0, pad_x} + {1'b0, pad_y};
     proc_op_c  = 1'b0;
     proc_rgb_c = 12'h000;
 
@@ -115,10 +130,10 @@ module sprite_rom (
           proc_rgb_c = 12'hFFF;
       end
     end else begin
-      if (pr2 <= 8'd9) begin
+      if (pmx <= 4'd3 && psum <= 5'd4) begin
         proc_op_c  = 1'b1;
         proc_rgb_c = 12'hFFF;
-      end else if (pr2 <= 8'd20) begin
+      end else if (pmx <= 4'd4 && psum <= 5'd6) begin
         proc_op_c  = 1'b1;
         proc_rgb_c = (team_in == TEAM_1P) ? 12'h5DF : 12'hFD2;
       end
@@ -169,6 +184,7 @@ module sprite_rom (
   logic [35:0] ph_hi_s2;
   logic [17:0] ph_lo_s2;
   logic [3:0]  c0_r, c0_g, c0_b4, c1_r, c1_g, c1_b4;
+  logic [3:0]  la_r, la_g, la_b4, lb_r, lb_g, lb_b4;
   logic [1:0]  ph_sel_c;
   logic [11:0] ph_rgb_s2;
 
@@ -200,12 +216,18 @@ module sprite_rom (
     c1_g     = ph_lo_s2[6:3];
     c1_b4    = {ph_lo_s2[2:0], ph_lo_s2[2]};
     ph_sel_c = ph_hi_s2[{ph_sub_xy_s2, 1'b0} +: 2];
+    la_r     = ph_sel_c[1] ? c1_r  : c0_r;
+    lb_r     = ph_sel_c[1] ? c0_r  : c1_r;
+    la_g     = ph_sel_c[1] ? c1_g  : c0_g;
+    lb_g     = ph_sel_c[1] ? c0_g  : c1_g;
+    la_b4    = ph_sel_c[1] ? c1_b4 : c0_b4;
+    lb_b4    = ph_sel_c[1] ? c0_b4 : c1_b4;
 
+    // 3 shared bc_lerp3 instances (halved from 6!)
     unique case (ph_sel_c)
       2'd0:    ph_rgb_s2 = {c0_r, c0_g, c0_b4};
-      2'd1:    ph_rgb_s2 = {bc_lerp3(c0_r, c1_r), bc_lerp3(c0_g, c1_g), bc_lerp3(c0_b4, c1_b4)};
-      2'd2:    ph_rgb_s2 = {bc_lerp3(c1_r, c0_r), bc_lerp3(c1_g, c0_g), bc_lerp3(c1_b4, c0_b4)};
-      default: ph_rgb_s2 = {c1_r, c1_g, c1_b4};
+      2'd3:    ph_rgb_s2 = {c1_r, c1_g, c1_b4};
+      default: ph_rgb_s2 = {bc_lerp3(la_r, lb_r), bc_lerp3(la_g, lb_g), bc_lerp3(la_b4, lb_b4)};
     endcase
   end
 
