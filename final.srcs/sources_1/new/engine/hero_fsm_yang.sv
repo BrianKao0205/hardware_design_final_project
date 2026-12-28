@@ -196,7 +196,7 @@ module hero_fsm_yang (
             //    MMB 舜人:     Blink in LAST MOVEMENT DIRECTION!
             //    AA (trigger): Auto-aims nearest enemy (no manual aim arrow)!
             // ----------------------------------------------------------------
-            if (trig_rise && yang.mmb_cd == 12'd0) begin
+            if (p2_in.trigger_aa && yang.mmb_cd == 12'd0) begin
               // Pmod Button (Challenger Skill): 舜人 (fixed 160 px instant blink in last_move_dir32_r!)
               lmb_armed_r         <= 1'b0;
               rmb_armed_r         <= 1'b0;

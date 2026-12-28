@@ -757,8 +757,8 @@ module vga_renderer #(
       4'd9:    begin vga_q4_num_w = {1'b0, state.towers[1].hp_div2, 1'b0};     vga_q4_den_w = TOWER_MAX_HP; end
       4'd10:   begin vga_q4_num_w = {1'b0, state.towers[2].hp_div2, 1'b0};     vga_q4_den_w = TOWER_MAX_HP; end
       4'd11:   begin vga_q4_num_w = {1'b0, state.towers[3].hp_div2, 1'b0};     vga_q4_den_w = TOWER_MAX_HP; end
-      4'd12:   begin vga_q4_num_w = {2'd0, state.nexus_hp[0]};                 vga_q4_den_w = NEXUS_MAX_HP; end
-      default: begin vga_q4_num_w = {2'd0, state.nexus_hp[1]};                 vga_q4_den_w = NEXUS_MAX_HP; end
+      4'd12:   begin vga_q4_num_w = {1'b0, state.nexus_hp[0], 1'b0};           vga_q4_den_w = NEXUS_MAX_HP; end
+      default: begin vga_q4_num_w = {1'b0, state.nexus_hp[1], 1'b0};           vga_q4_den_w = NEXUS_MAX_HP; end
     endcase
     vga_q4_out_w = calc_ratio_q4(vga_q4_num_w, vga_q4_den_w);
   end
@@ -1358,7 +1358,7 @@ module vga_renderer #(
       end
     end else begin
       for (int a = 0; a < MAX_AOE; a++) begin
-        if (!aoe_sel_hit_c && state.aoes[a].active) begin
+        if ((!aoe_sel_hit_c || (aoe_sel_type_c == AOE_WANG_RMB_BURN && state.aoes[a].atype == AOE_WANG_MMB_HALT)) && state.aoes[a].active) begin
           // Keep Wang RMB burn aura glued to live hero position!
           if (state.aoes[a].atype == AOE_WANG_RMB_BURN) begin
             ax_v = wang_vx_c; ay_v = wang_vy_c;
@@ -2581,7 +2581,7 @@ module vga_renderer #(
           nex_ry_c   = wy_s1 + 12'd64 - ny_v; // 0..127
           spr_hit_c  = 1'b1;
           spr_mode_c = 2'd3; // 128x128 4-bit Nexus Opt 3
-          spr_slot_c = {2'd0, (state.nexus_hp[n] <= 12'd750), nex_ry_c[6], nex_rx_c[6]};
+          spr_slot_c = {2'd0, (state.nexus_hp[n] <= 12'd1500), nex_ry_c[6], nex_rx_c[6]};
           spr_pal_c  = 3'd4;
           spr_tint_c = 2'd0;
           spr_px_x_c = nex_rx_c[5:0];

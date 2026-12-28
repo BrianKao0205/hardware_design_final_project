@@ -84,7 +84,7 @@ module hero_fsm_wang (
       4'd0:    begin chk_tx = yx;         chk_ty = yy;         chk_r = (WANG_LMB_WIDTH_PX >> 1) + HITBOX_HERO_R; end
       4'd1:    begin chk_tx = bx;         chk_ty = by;         chk_r = (WANG_LMB_WIDTH_PX >> 1) + HITBOX_BOSS_R; end
       4'd2:    begin chk_tx = vx;         chk_ty = vy;         chk_r = (WANG_LMB_WIDTH_PX >> 1) + HITBOX_VANG_R; end
-      4'd3:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_MMB_RADIUS_PX; end
+      4'd3:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_MMB_RADIUS_PX + HITBOX_HERO_R; end
       4'd4:    begin chk_tx = yx;         chk_ty = yy;         chk_r = WANG_AA_RANGE_PX + HITBOX_HERO_R; end
       4'd5:    begin chk_tx = bx;         chk_ty = by;         chk_r = WANG_AA_RANGE_PX + HITBOX_BOSS_R; end
       4'd6:    begin chk_tx = vx;         chk_ty = vy;         chk_r = WANG_AA_RANGE_PX + HITBOX_VANG_R; end
@@ -266,7 +266,7 @@ module hero_fsm_wang (
             //    RMB/MMB: Self-centered instant press-to-cast
             //    AA: Auto-aim melee (no manual aim arrow)
             // ----------------------------------------------------------------
-            if (trig_rise && wang.mmb_cd == 12'd0) begin
+            if (p1_in.trigger_aa && wang.mmb_cd == 12'd0) begin
               // Pmod Button (Challenger Skill): 停機 (120 px stun 0.6s + blind 3.0s + EMP wave)
               lmb_armed_r         <= 1'b0;
               set_mmb_cd          <= 1'b1;

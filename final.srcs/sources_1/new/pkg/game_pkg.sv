@@ -259,7 +259,7 @@ package game_pkg;
 
   // Symmetric Entity Hitbox Half-Widths / Radii (1P == 2P guaranteed!)
   localparam px_t HITBOX_HERO_R   = 12'd18; // 36x36 core box (64x64 Hero sprites)
-  localparam px_t HERO_WALL_R     = 12'd8;  // 16x16 terrain wall-collision box (prevents corner clipping)
+  localparam px_t HERO_WALL_R     = 12'd12; // 24x24 terrain wall-collision box (prevents clipping into 16px walls)
   localparam px_t HITBOX_MINION_R = 12'd12; // 24x24 core box (32x32 Minion sprites)
   localparam px_t HITBOX_TOWER_R  = 12'd26; // 52x52 base box (64x64 Tower sprites)
   localparam px_t HITBOX_BOSS_R   = 12'd24; // 48x48 core box (64x64 Boss sprite)
@@ -301,11 +301,11 @@ package game_pkg;
   // ==========================================================================
 
   // --- 01 Nexus & Victory (with Defense Turret stronger than Towers) ---
-  localparam hp_t     NEXUS_MAX_HP            = 14'd1500;
+  localparam hp_t     NEXUS_MAX_HP            = 14'd6000;
   localparam px_t     FOUNTAIN_RADIUS_PX      = 12'd90;
-  localparam int      FOUNTAIN_HEAL_PCT       = 10;
-  localparam int      NEXUS_DR_2TOWER_PCT     = 90;
-  localparam int      NEXUS_DR_1TOWER_PCT     = 40;
+  localparam int      FOUNTAIN_HEAL_PCT       = 18;
+  localparam int      NEXUS_DR_2TOWER_PCT     = 95;
+  localparam int      NEXUS_DR_1TOWER_PCT     = 85;
   localparam int      NEXUS_DR_0TOWER_PCT     = 0;
   localparam px_t     NO_MINION_RADIUS_PX     = 12'd96;   // 6 tiles backdoor radius
   localparam int      NO_MINION_DR_PCT        = 95;

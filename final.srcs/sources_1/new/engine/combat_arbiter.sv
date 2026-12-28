@@ -68,7 +68,7 @@ module combat_arbiter (
   dmg_t        seff_dmg;
 
   always_comb begin
-    nex_mul   = (nexus_alive_towers >= 2'd2) ? 7'd13 : 7'd77;
+    nex_mul   = (nexus_alive_towers >= 2'd2) ? 7'd6 : 7'd19;
     sdmg_p1   = {7'd0, struct_raw_dmg} * {12'd0, nex_mul};
     sdmg_s1   = (is_nexus && nexus_alive_towers != 2'd0) ? sdmg_p1[18:7] : struct_raw_dmg;
     sdmg_x3_w = {1'b0, sdmg_s1, 1'b0} + {2'b0, sdmg_s1}; // 3 * sdmg_s1 (exact: (6*x)>>7 == (3*x)>>6)

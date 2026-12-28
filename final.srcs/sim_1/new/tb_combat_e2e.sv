@@ -94,16 +94,30 @@ module tb_combat_e2e;
     // ------------------------------------------------------------------------
     u_raw_dmg = 12'd1000; u_fragile = 1'b1; u_dash_dr = 1'b0;
     u_cur_sh  = 12'd400;  u_cur_hp  = 14'd3000;
-    u_sraw_dmg = 12'd1000; u_is_nex = 1'b1; u_alive_t = 2'd2; u_no_min = 1'b1; u_scur_hp = 14'd1500;
+    u_sraw_dmg = 12'd1000; u_is_nex = 1'b1; u_alive_t = 2'd2; u_no_min = 1'b1; u_scur_hp = NEXUS_MAX_HP;
     #2;
     // Fragile 1000 * 147 >> 7 = 1148; Shield absorbs 400 -> 748 HP dmg -> 2252 HP
     if (u_new_sh !== 12'd0 || u_new_hp !== 14'd2252 || u_kh !== 1'b0) begin
       $display("[FAIL] Arbiter Fragile+Shield: sh=%0d hp=%0d (exp 0, 2252)", u_new_sh, u_new_hp);
       errs++;
     end
-    // Nexus 2-tower (90% DR -> *13>>7 = 101) * no-minion (95% DR -> *6>>7 = 4) -> 1496 HP
-    if (u_snew_hp !== 14'd1496 || u_ks !== 1'b0) begin
-      $display("[FAIL] Arbiter Nexus 90%%+95%% DR: hp=%0d (exp 1496)", u_snew_hp);
+    // Nexus 2-tower (95.3% DR -> *6>>7 = 46) * no-minion (95.3% DR -> *3>>6 = 2) -> 5998 HP
+    if (u_snew_hp !== (NEXUS_MAX_HP - 14'd2) || u_ks !== 1'b0) begin
+      $display("[FAIL] Arbiter Nexus 95%%+95%% DR: hp=%0d (exp %0d)", u_snew_hp, NEXUS_MAX_HP - 14'd2);
+      errs++;
+    end
+
+    // Nexus 1-tower DR: 150 raw * 19 >> 7 = 22 w/ minion, 1 w/o minion (85.2% DR)
+    u_sraw_dmg = HERO_STRUCT_AA_DMG; u_is_nex = 1'b1; u_alive_t = 2'd1; u_no_min = 1'b0; u_scur_hp = NEXUS_MAX_HP;
+    #2;
+    if (u_snew_hp !== (NEXUS_MAX_HP - 14'd22)) begin
+      $display("[FAIL] Arbiter Nexus 1-tower w/ minion DR: hp=%0d (exp %0d)", u_snew_hp, NEXUS_MAX_HP - 14'd22);
+      errs++;
+    end
+    u_no_min = 1'b1;
+    #2;
+    if (u_snew_hp !== (NEXUS_MAX_HP - 14'd1)) begin
+      $display("[FAIL] Arbiter Nexus 1-tower no-minion DR: hp=%0d (exp %0d)", u_snew_hp, NEXUS_MAX_HP - 14'd1);
       errs++;
     end
 
@@ -161,6 +175,74 @@ module tb_combat_e2e;
     step_frames(30);
     if (state_pkt.heroes[1].ammo !== 3'd6) begin
       $display("[FAIL] Yang LMB charge was NOT interrupted by Wang MMB (ammo=%0d)", state_pkt.heroes[1].ammo);
+      errs++;
+    end
+
+    // Test 2b: Wang EMP edge hit at 130 px (<= 120 + 18) with 1-clock trigger_aa pulse!
+    u_eng.heroes[0].mmb_cd      = 12'd0;
+    u_eng.heroes[0].x_fp        = px_to_fp(12'd450);
+    u_eng.heroes[0].y_fp        = px_to_fp(12'd768);
+    u_eng.heroes[1].x_fp        = px_to_fp(12'd580); // 130 px away
+    u_eng.heroes[1].y_fp        = px_to_fp(12'd768);
+    u_eng.heroes[1].stun_timer  = 12'd0;
+    u_eng.heroes[1].blind_timer = 12'd0;
+    step_frames(1); // Ensure p1_trig_low_r = 1
+    @(posedge clk);
+    tick_60hz        = 1'b1;
+    p1_in.trigger_aa = 1'b1;
+    @(posedge clk);
+    tick_60hz        = 1'b0;
+    p1_in.trigger_aa = 1'b0;
+    wait (state_pkt_ready == 1'b1);
+    @(posedge clk);
+    if (!state_pkt.heroes[1].stunned || !state_pkt.heroes[1].blinded) begin
+      $display("[FAIL] Wang EMP 1-clk pulse at 130px failed (stun=%0b blind=%0b)",
+               state_pkt.heroes[1].stunned, state_pkt.heroes[1].blinded);
+      errs++;
+    end
+
+    // Test 2c: Wang pressing trigger_aa mid-LMB-dash -> EMP Blind fires cleanly right after dash ends!
+    u_eng.heroes[0].mmb_cd      = 12'd0;
+    u_eng.heroes[0].lmb_cd      = 12'd0;
+    u_eng.heroes[0].x_fp        = px_to_fp(12'd460);
+    u_eng.heroes[0].y_fp        = px_to_fp(12'd768);
+    u_eng.heroes[1].x_fp        = px_to_fp(12'd560);
+    u_eng.heroes[1].y_fp        = px_to_fp(12'd768);
+    u_eng.heroes[1].stun_timer  = 12'd0;
+    u_eng.heroes[1].blind_timer = 12'd0;
+    p1_in.cursor_x = 10'd432;
+    p1_in.cursor_y = 9'd240;
+    step_frames(1);
+    p1_in.mouse_l = 1'b1; step_frames(1); p1_in.mouse_l = 1'b0;
+    step_frames(2); // Now mid-dash!
+    @(posedge clk);
+    p1_in.trigger_aa = 1'b1;
+    repeat (4) @(posedge clk);
+    p1_in.trigger_aa = 1'b0;
+    step_frames(18); // Wait for dash to finish + pending trigger to fire
+    if (!state_pkt.heroes[1].blinded || state_pkt.heroes[0].skill_ready_mask[2] !== 1'b0) begin
+      $display("[FAIL] Wang EMP pressed mid-dash did not fire after dash (blind=%0b mmb_rdy=%0b)",
+               state_pkt.heroes[1].blinded, state_pkt.heroes[0].skill_ready_mask[2]);
+      errs++;
+    end
+
+    // Test 2d: Wang EMP while in God Mode -> blinds Yang instead of killing Yang!
+    u_eng.heroes[0].mmb_cd      = 12'd0;
+    u_eng.heroes[0].x_fp        = px_to_fp(12'd500);
+    u_eng.heroes[0].y_fp        = px_to_fp(12'd768);
+    u_eng.heroes[1].alive       = 1'b1;
+    u_eng.heroes[1].hp          = 14'd2000;
+    u_eng.heroes[1].x_fp        = px_to_fp(12'd560);
+    u_eng.heroes[1].y_fp        = px_to_fp(12'd768);
+    u_eng.heroes[1].stun_timer  = 12'd0;
+    u_eng.heroes[1].blind_timer = 12'd0;
+    p1_in.god_mode = 1'b1;
+    step_frames(1);
+    p1_in.trigger_aa = 1'b1; step_frames(1); p1_in.trigger_aa = 1'b0; step_frames(1);
+    p1_in.god_mode = 1'b0;
+    if (!state_pkt.heroes[1].alive || !state_pkt.heroes[1].blinded) begin
+      $display("[FAIL] God Mode Wang EMP wrongly killed or failed to blind Yang (alive=%0b blind=%0b)",
+               state_pkt.heroes[1].alive, state_pkt.heroes[1].blinded);
       errs++;
     end
 
@@ -410,6 +492,7 @@ module tb_combat_e2e;
       u_eng.m_active_r[2] = 1'b0;
 
       // 4) Yang LMB sniper burst hits Wang for >= 620 dmg at Lv.1
+      u_eng.subsec_cnt       = 6'd0;
       u_eng.heroes[0].x_fp   = px_to_fp(12'd512);
       u_eng.heroes[0].y_fp   = px_to_fp(12'd768);
       u_eng.heroes[0].hp     = 14'd2600;
@@ -551,19 +634,7 @@ module tb_combat_e2e;
       end
       u_eng.m_active_r[4] = 1'b0;
 
-      // 3) Yang Lv.15 AA vs Tower 0 (with 2P minion -> no_minion_dr=0 -> exact 150 dmg!)
-      tb_m_tmp        = '0;
-      tb_m_tmp.active = 1'b1;
-      tb_m_tmp.team   = TEAM_2P;
-      tb_m_tmp.lane   = LANE_LEFT;
-      tb_m_tmp.mtype  = MINION_MELEE;
-      tb_m_tmp.x_fp   = px_to_fp(TOWER_X[0]);
-      tb_m_tmp.y_fp   = px_to_fp(TOWER_Y[0] - 12'd30);
-      tb_m_tmp.hp     = 14'd800;
-      tb_m_tmp.max_hp = 14'd800;
-      tb_m_flat = tb_m_tmp;
-      u_eng.minions_ram[5] = tb_m_flat[$bits(minion_state_t)-2:0];
-      u_eng.m_active_r[5]  = 1'b1;
+      // 3) Yang Lv.15 AA vs Tower 0 (with NO minions -> no_minion_dr=1 -> exact 7 dmg, 95.3% DR!)
       u_eng.heroes[1].level        = 4'd15;
       u_eng.heroes[1].x_fp         = px_to_fp(TOWER_X[0]);
       u_eng.heroes[1].y_fp         = px_to_fp(TOWER_Y[0] - 12'd90);
@@ -572,13 +643,88 @@ module tb_combat_e2e;
       u_eng.towers[0].alive        = 1'b1;
       u_eng.towers[0].hp           = TOWER_MAX_HP;
       t_before = TOWER_MAX_HP;
+      step_frames(1); // Update no_minion_dr <= 1
+      p2_in.mouse_m = 1'b1; step_frames(1); p2_in.mouse_m = 1'b0; step_frames(16);
+      if (u_eng.towers[0].no_minion_dr !== 1'b1 || (t_before - u_eng.towers[0].hp) !== 14'd7) begin
+        $display("[FAIL] Yang Lv.15 AA vs Tower (NO minions, 95%% DR) dr=%0b dealt=%0d (exp 1, 7)",
+                 u_eng.towers[0].no_minion_dr, t_before - u_eng.towers[0].hp);
+        errs++;
+      end
+
+      // 3b) Yang Lv.15 AA vs Tower 0 with 2P minion at 90 px (OUTSIDE 80px circle, inside old 96px square)
+      //     First confirm exact 90px Y-axis minion keeps no_minion_dr=1; then place at diagonal
+      //     (+90, -90) (inside old 96px Chebyshev square, stays >80px even after walking during flight)
+      //     and verify Yang AA STILL deals exact 7 dmg!
+      tb_m_tmp        = '0;
+      tb_m_tmp.active = 1'b1;
+      tb_m_tmp.team   = TEAM_2P;
+      tb_m_tmp.lane   = LANE_LEFT;
+      tb_m_tmp.mtype  = MINION_MELEE;
+      tb_m_tmp.x_fp   = px_to_fp(TOWER_X[0]);
+      tb_m_tmp.y_fp   = px_to_fp(TOWER_Y[0] - 12'd90);
+      tb_m_tmp.hp     = 14'd800;
+      tb_m_tmp.max_hp = 14'd800;
+      tb_m_flat = tb_m_tmp;
+      u_eng.minions_ram[5] = tb_m_flat[$bits(minion_state_t)-2:0];
+      u_eng.m_active_r[5]  = 1'b1;
+      u_eng.towers[0].hp   = TOWER_MAX_HP;
+      step_frames(1); // Refresh no_minion_dr (must STAY 1!)
+      if (u_eng.towers[0].no_minion_dr !== 1'b1) begin
+        $display("[FAIL] Tower no_minion_dr dropped with minion at exact 90px! dr=%0b", u_eng.towers[0].no_minion_dr);
+        errs++;
+      end
+      tb_m_tmp.x_fp        = px_to_fp(TOWER_X[0] + 12'd90);
+      tb_m_tmp.y_fp        = px_to_fp(TOWER_Y[0] - 12'd90);
+      tb_m_flat            = tb_m_tmp;
+      u_eng.minions_ram[5] = tb_m_flat[$bits(minion_state_t)-2:0];
+      u_eng.heroes[1].aa_cd = 12'd0;
+      u_eng.towers[0].hp    = TOWER_MAX_HP;
+      t_before = TOWER_MAX_HP;
+      step_frames(1);
+      p2_in.mouse_m = 1'b1; step_frames(1); p2_in.mouse_m = 1'b0; step_frames(16);
+      if (u_eng.towers[0].no_minion_dr !== 1'b1 || (t_before - u_eng.towers[0].hp) !== 14'd7) begin
+        $display("[FAIL] Yang Lv.15 AA vs Tower (minion in old 96px sq, outside 80px circle) dr=%0b dealt=%0d (exp 1, 7)",
+                 u_eng.towers[0].no_minion_dr, t_before - u_eng.towers[0].hp);
+        errs++;
+      end
+
+      // 3c) Yang Lv.15 AA vs Tower 0 (with 2P minion at 60px INSIDE 80px circle -> no_minion_dr=0 -> exact 150 dmg!)
+      tb_m_tmp.x_fp        = px_to_fp(TOWER_X[0]);
+      tb_m_tmp.y_fp        = px_to_fp(TOWER_Y[0] - 12'd60);
+      tb_m_flat            = tb_m_tmp;
+      u_eng.minions_ram[5] = tb_m_flat[$bits(minion_state_t)-2:0];
+      u_eng.heroes[1].aa_cd = 12'd0;
+      u_eng.towers[0].hp    = TOWER_MAX_HP;
+      t_before = TOWER_MAX_HP;
       step_frames(1); // Update no_minion_dr <= 0
       p2_in.mouse_m = 1'b1; step_frames(1); p2_in.mouse_m = 1'b0; step_frames(16);
-      if ((t_before - u_eng.towers[0].hp) !== 14'd150) begin
-        $display("[FAIL] Yang Lv.15 AA vs Tower (w/ minion) dealt=%0d (exp 150)", t_before - u_eng.towers[0].hp);
+      if (u_eng.towers[0].no_minion_dr !== 1'b0 || (t_before - u_eng.towers[0].hp) !== 14'd150) begin
+        $display("[FAIL] Yang Lv.15 AA vs Tower (w/ minion at 60px) dr=%0b dealt=%0d (exp 0, 150)",
+                 u_eng.towers[0].no_minion_dr, t_before - u_eng.towers[0].hp);
         errs++;
       end
       u_eng.m_active_r[5] = 1'b0;
+
+      // 3d) Yang Lv.15 AA vs Nexus 0 (0 towers alive, NO minions -> exact 7 dmg, 95.3% DR!)
+      u_eng.towers[0].alive       = 1'b0;
+      u_eng.towers[1].alive       = 1'b0;
+      u_eng.nexus[0].alive        = 1'b1;
+      u_eng.nexus[0].hp           = NEXUS_MAX_HP;
+      u_eng.nexus[0].alive_towers = 2'd0;
+      u_eng.nexus[0].no_minion_dr = 1'b1;
+      u_eng.heroes[1].x_fp        = px_to_fp(NEXUS_1P_X);
+      u_eng.heroes[1].y_fp        = px_to_fp(NEXUS_1P_Y - 12'd110);
+      u_eng.heroes[1].aa_cd       = 12'd0;
+      t_before = NEXUS_MAX_HP;
+      step_frames(1);
+      p2_in.mouse_m = 1'b1; step_frames(1); p2_in.mouse_m = 1'b0; step_frames(18);
+      if (u_eng.nexus[0].no_minion_dr !== 1'b1 || (t_before - u_eng.nexus[0].hp) !== 14'd7) begin
+        $display("[FAIL] Yang Lv.15 AA vs Nexus (0 towers, NO minions, 95%% DR) dr=%0b dealt=%0d (exp 1, 7)",
+                 u_eng.nexus[0].no_minion_dr, t_before - u_eng.nexus[0].hp);
+        errs++;
+      end
+      u_eng.towers[0].alive = 1'b1;
+      u_eng.towers[1].alive = 1'b1;
 
       // 4) SW0-9 God Mode (1P): invincible + auto-ammo + 1-hit Tower (4000 HP, DR=1) + popup 4095
       p1_in.god_mode               = 1'b1;
@@ -725,6 +871,22 @@ module tb_combat_e2e;
       p2_in.mouse_r = 1'b1; step_frames(1); p2_in.mouse_r = 1'b0; step_frames(2);
       if (state_pkt.heroes[1].x >= 12'd336) begin
         $display("[FAIL] Yang RMB Backhop passed through curved stone wall! x=%0d y=%0d",
+                 state_pkt.heroes[1].x, state_pkt.heroes[1].y);
+        errs++;
+      end
+
+      // 4b) Yang Blink SE from (312, 690) toward curved mid wall (previous 16-step leak jumped to 447, 780!)
+      u_eng.heroes[1].x_fp   = px_to_fp(12'd312);
+      u_eng.heroes[1].y_fp   = px_to_fp(12'd690);
+      u_eng.heroes[1].mmb_cd = 12'd0;
+      p2_in.move_dx = -2'sd1; // World East on 2P flipped view
+      p2_in.move_dy = -2'sd1; // World South on 2P flipped view -> SE
+      step_frames(2);
+      p2_in.move_dx = 2'sd0;
+      p2_in.move_dy = 2'sd0;
+      p2_in.trigger_aa = 1'b1; step_frames(1); p2_in.trigger_aa = 1'b0; step_frames(2);
+      if (state_pkt.heroes[1].x >= 12'd336 && state_pkt.heroes[1].y >= 12'd704) begin
+        $display("[FAIL] Yang SE Blink leaked across curved mid wall! x=%0d y=%0d",
                  state_pkt.heroes[1].x, state_pkt.heroes[1].y);
         errs++;
       end

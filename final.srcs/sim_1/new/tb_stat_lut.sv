@@ -128,7 +128,7 @@ module tb_stat_lut;
       check_eq($sformatf("Wang Lv.%0d wang_pct4_hp", lvl),         stats.wang_pct4_hp,         (exp_hp * 6) / 100);
       check_eq($sformatf("Wang Lv.%0d wang_shield_hp", lvl),       stats.wang_shield_hp,       (exp_hp * 8) / 100);
       check_eq($sformatf("Wang Lv.%0d wang_burn_minion_dmg", lvl), stats.wang_burn_minion_dmg, (exp_rmb * 13) / 10);
-      check_eq($sformatf("Wang Lv.%0d fountain_heal_ps", lvl),     stats.fountain_heal_ps,     (exp_hp * 10) / 100);
+      check_eq($sformatf("Wang Lv.%0d fountain_heal_ps", lvl),     stats.fountain_heal_ps,     (exp_hp * 18) / 100);
       check_eq($sformatf("Wang Lv.%0d medpack_heal", lvl),         stats.medpack_heal,         (exp_hp * 12) / 100);
       check_eq($sformatf("Wang Lv.%0d boss_kill_heal", lvl),       stats.boss_kill_heal,       (exp_hp * 15) / 100);
       check_eq($sformatf("Wang Lv.%0d kill_exp_reward", lvl),      stats.kill_exp_reward,      200 + 35 * lvl);
@@ -172,7 +172,7 @@ module tb_stat_lut;
       check_eq($sformatf("Yang Lv.%0d mmb_cd_ticks", lvl),     stats.mmb_cd_ticks,     1800);
       check_eq($sformatf("Yang Lv.%0d wang_pct4_hp", lvl),     stats.wang_pct4_hp,     0);
       check_eq($sformatf("Yang Lv.%0d wang_shield_hp", lvl),   stats.wang_shield_hp,   0);
-      check_eq($sformatf("Yang Lv.%0d fountain_heal_ps", lvl), stats.fountain_heal_ps, (exp_hp * 10) / 100);
+      check_eq($sformatf("Yang Lv.%0d fountain_heal_ps", lvl), stats.fountain_heal_ps, (exp_hp * 18) / 100);
       check_eq($sformatf("Yang Lv.%0d medpack_heal", lvl),     stats.medpack_heal,     (exp_hp * 12) / 100);
       check_eq($sformatf("Yang Lv.%0d boss_kill_heal", lvl),   stats.boss_kill_heal,   (exp_hp * 15) / 100);
     end

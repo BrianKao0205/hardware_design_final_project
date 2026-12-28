@@ -53,7 +53,7 @@ module stat_lut (
   //         LMB=380+42*d, RMB_burn=120+18*d, 6% maxHP burst, 8% shield
   //   Yang: HP=2000+200*d (2000..4800), Regen=5+d, AA=160+20*d,
   //         LMB=620+68*d (sniper), RMB=480+52*d
-  //   Shared: Fountain=10%/s, Medpack=12%, BossKill=15%
+  //   Shared: Fountain=18%/s, Medpack=12%, BossKill=15%
   always_comb begin
     stats = '0;
     stats.rmb_unlocked    = (lvl_safe >= RMB_UNLOCK_LEVEL);
@@ -75,7 +75,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd156;
           stats.wang_shield_hp       = 12'd208;
           stats.wang_burn_minion_dmg = 12'd156;
-          stats.fountain_heal_ps     = 14'd260;
+          stats.fountain_heal_ps     = 14'd468;
           stats.medpack_heal         = 14'd312;
           stats.boss_kill_heal       = 14'd390;
         end
@@ -90,7 +90,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd171;
           stats.wang_shield_hp       = 12'd228;
           stats.wang_burn_minion_dmg = 12'd179;
-          stats.fountain_heal_ps     = 14'd286;
+          stats.fountain_heal_ps     = 14'd514;
           stats.medpack_heal         = 14'd343;
           stats.boss_kill_heal       = 14'd429;
         end
@@ -105,7 +105,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd187;
           stats.wang_shield_hp       = 12'd249;
           stats.wang_burn_minion_dmg = 12'd202;
-          stats.fountain_heal_ps     = 14'd312;
+          stats.fountain_heal_ps     = 14'd561;
           stats.medpack_heal         = 14'd374;
           stats.boss_kill_heal       = 14'd468;
         end
@@ -120,7 +120,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd202;
           stats.wang_shield_hp       = 12'd270;
           stats.wang_burn_minion_dmg = 12'd226;
-          stats.fountain_heal_ps     = 14'd338;
+          stats.fountain_heal_ps     = 14'd608;
           stats.medpack_heal         = 14'd405;
           stats.boss_kill_heal       = 14'd507;
         end
@@ -135,7 +135,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd218;
           stats.wang_shield_hp       = 12'd291;
           stats.wang_burn_minion_dmg = 12'd249;
-          stats.fountain_heal_ps     = 14'd364;
+          stats.fountain_heal_ps     = 14'd655;
           stats.medpack_heal         = 14'd436;
           stats.boss_kill_heal       = 14'd546;
         end
@@ -150,7 +150,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd234;
           stats.wang_shield_hp       = 12'd312;
           stats.wang_burn_minion_dmg = 12'd273;
-          stats.fountain_heal_ps     = 14'd390;
+          stats.fountain_heal_ps     = 14'd702;
           stats.medpack_heal         = 14'd468;
           stats.boss_kill_heal       = 14'd585;
         end
@@ -165,7 +165,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd249;
           stats.wang_shield_hp       = 12'd332;
           stats.wang_burn_minion_dmg = 12'd296;
-          stats.fountain_heal_ps     = 14'd416;
+          stats.fountain_heal_ps     = 14'd748;
           stats.medpack_heal         = 14'd499;
           stats.boss_kill_heal       = 14'd624;
         end
@@ -180,7 +180,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd265;
           stats.wang_shield_hp       = 12'd353;
           stats.wang_burn_minion_dmg = 12'd319;
-          stats.fountain_heal_ps     = 14'd442;
+          stats.fountain_heal_ps     = 14'd795;
           stats.medpack_heal         = 14'd530;
           stats.boss_kill_heal       = 14'd663;
         end
@@ -195,7 +195,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd280;
           stats.wang_shield_hp       = 12'd374;
           stats.wang_burn_minion_dmg = 12'd343;
-          stats.fountain_heal_ps     = 14'd468;
+          stats.fountain_heal_ps     = 14'd842;
           stats.medpack_heal         = 14'd561;
           stats.boss_kill_heal       = 14'd702;
         end
@@ -210,7 +210,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd296;
           stats.wang_shield_hp       = 12'd395;
           stats.wang_burn_minion_dmg = 12'd366;
-          stats.fountain_heal_ps     = 14'd494;
+          stats.fountain_heal_ps     = 14'd889;
           stats.medpack_heal         = 14'd592;
           stats.boss_kill_heal       = 14'd741;
         end
@@ -225,7 +225,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd312;
           stats.wang_shield_hp       = 12'd416;
           stats.wang_burn_minion_dmg = 12'd390;
-          stats.fountain_heal_ps     = 14'd520;
+          stats.fountain_heal_ps     = 14'd936;
           stats.medpack_heal         = 14'd624;
           stats.boss_kill_heal       = 14'd780;
         end
@@ -240,7 +240,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd327;
           stats.wang_shield_hp       = 12'd436;
           stats.wang_burn_minion_dmg = 12'd413;
-          stats.fountain_heal_ps     = 14'd546;
+          stats.fountain_heal_ps     = 14'd982;
           stats.medpack_heal         = 14'd655;
           stats.boss_kill_heal       = 14'd819;
         end
@@ -255,7 +255,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd343;
           stats.wang_shield_hp       = 12'd457;
           stats.wang_burn_minion_dmg = 12'd436;
-          stats.fountain_heal_ps     = 14'd572;
+          stats.fountain_heal_ps     = 14'd1029;
           stats.medpack_heal         = 14'd686;
           stats.boss_kill_heal       = 14'd858;
         end
@@ -270,7 +270,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd358;
           stats.wang_shield_hp       = 12'd478;
           stats.wang_burn_minion_dmg = 12'd460;
-          stats.fountain_heal_ps     = 14'd598;
+          stats.fountain_heal_ps     = 14'd1076;
           stats.medpack_heal         = 14'd717;
           stats.boss_kill_heal       = 14'd897;
         end
@@ -285,7 +285,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd374;
           stats.wang_shield_hp       = 12'd499;
           stats.wang_burn_minion_dmg = 12'd483;
-          stats.fountain_heal_ps     = 14'd624;
+          stats.fountain_heal_ps     = 14'd1123;
           stats.medpack_heal         = 14'd748;
           stats.boss_kill_heal       = 14'd936;
         end
@@ -300,7 +300,7 @@ module stat_lut (
           stats.wang_pct4_hp         = 12'd156;
           stats.wang_shield_hp       = 12'd208;
           stats.wang_burn_minion_dmg = 12'd156;
-          stats.fountain_heal_ps     = 14'd260;
+          stats.fountain_heal_ps     = 14'd468;
           stats.medpack_heal         = 14'd312;
           stats.boss_kill_heal       = 14'd390;
         end
@@ -316,7 +316,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd108;
           stats.rmb_dmg          = 12'd480;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd200;
+          stats.fountain_heal_ps = 14'd360;
           stats.medpack_heal     = 14'd240;
           stats.boss_kill_heal   = 14'd300;
         end
@@ -328,7 +328,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd108;
           stats.rmb_dmg          = 12'd532;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd220;
+          stats.fountain_heal_ps = 14'd396;
           stats.medpack_heal     = 14'd264;
           stats.boss_kill_heal   = 14'd330;
         end
@@ -340,7 +340,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd108;
           stats.rmb_dmg          = 12'd584;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd240;
+          stats.fountain_heal_ps = 14'd432;
           stats.medpack_heal     = 14'd288;
           stats.boss_kill_heal   = 14'd360;
         end
@@ -352,7 +352,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd96;
           stats.rmb_dmg          = 12'd636;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd260;
+          stats.fountain_heal_ps = 14'd468;
           stats.medpack_heal     = 14'd312;
           stats.boss_kill_heal   = 14'd390;
         end
@@ -364,7 +364,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd96;
           stats.rmb_dmg          = 12'd688;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd280;
+          stats.fountain_heal_ps = 14'd504;
           stats.medpack_heal     = 14'd336;
           stats.boss_kill_heal   = 14'd420;
         end
@@ -376,7 +376,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd96;
           stats.rmb_dmg          = 12'd740;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd300;
+          stats.fountain_heal_ps = 14'd540;
           stats.medpack_heal     = 14'd360;
           stats.boss_kill_heal   = 14'd450;
         end
@@ -388,7 +388,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd96;
           stats.rmb_dmg          = 12'd792;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd320;
+          stats.fountain_heal_ps = 14'd576;
           stats.medpack_heal     = 14'd384;
           stats.boss_kill_heal   = 14'd480;
         end
@@ -400,7 +400,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd84;
           stats.rmb_dmg          = 12'd844;
           stats.rmb_cd_ticks     = 12'd720;
-          stats.fountain_heal_ps = 14'd340;
+          stats.fountain_heal_ps = 14'd612;
           stats.medpack_heal     = 14'd408;
           stats.boss_kill_heal   = 14'd510;
         end
@@ -412,7 +412,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd84;
           stats.rmb_dmg          = 12'd896;
           stats.rmb_cd_ticks     = 12'd720;
-          stats.fountain_heal_ps = 14'd360;
+          stats.fountain_heal_ps = 14'd648;
           stats.medpack_heal     = 14'd432;
           stats.boss_kill_heal   = 14'd540;
         end
@@ -424,7 +424,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd84;
           stats.rmb_dmg          = 12'd948;
           stats.rmb_cd_ticks     = 12'd720;
-          stats.fountain_heal_ps = 14'd380;
+          stats.fountain_heal_ps = 14'd684;
           stats.medpack_heal     = 14'd456;
           stats.boss_kill_heal   = 14'd570;
         end
@@ -436,7 +436,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd84;
           stats.rmb_dmg          = 12'd1000;
           stats.rmb_cd_ticks     = 12'd720;
-          stats.fountain_heal_ps = 14'd400;
+          stats.fountain_heal_ps = 14'd720;
           stats.medpack_heal     = 14'd480;
           stats.boss_kill_heal   = 14'd600;
         end
@@ -448,7 +448,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd72;
           stats.rmb_dmg          = 12'd1052;
           stats.rmb_cd_ticks     = 12'd630;
-          stats.fountain_heal_ps = 14'd420;
+          stats.fountain_heal_ps = 14'd756;
           stats.medpack_heal     = 14'd504;
           stats.boss_kill_heal   = 14'd630;
         end
@@ -460,7 +460,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd72;
           stats.rmb_dmg          = 12'd1104;
           stats.rmb_cd_ticks     = 12'd630;
-          stats.fountain_heal_ps = 14'd440;
+          stats.fountain_heal_ps = 14'd792;
           stats.medpack_heal     = 14'd528;
           stats.boss_kill_heal   = 14'd660;
         end
@@ -472,7 +472,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd72;
           stats.rmb_dmg          = 12'd1156;
           stats.rmb_cd_ticks     = 12'd630;
-          stats.fountain_heal_ps = 14'd460;
+          stats.fountain_heal_ps = 14'd828;
           stats.medpack_heal     = 14'd552;
           stats.boss_kill_heal   = 14'd690;
         end
@@ -484,7 +484,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd72;
           stats.rmb_dmg          = 12'd1208;
           stats.rmb_cd_ticks     = 12'd540;
-          stats.fountain_heal_ps = 14'd480;
+          stats.fountain_heal_ps = 14'd864;
           stats.medpack_heal     = 14'd576;
           stats.boss_kill_heal   = 14'd720;
         end
@@ -496,7 +496,7 @@ module stat_lut (
           stats.lmb_cd_ticks     = 12'd108;
           stats.rmb_dmg          = 12'd480;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd200;
+          stats.fountain_heal_ps = 14'd360;
           stats.medpack_heal     = 14'd240;
           stats.boss_kill_heal   = 14'd300;
         end

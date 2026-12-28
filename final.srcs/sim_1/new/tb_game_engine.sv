@@ -68,7 +68,7 @@ module tb_game_engine;
     step_frames(1);
     if (state_pkt.heroes[0].hp !== 14'd2600 || state_pkt.heroes[1].hp !== 14'd2000 ||
         state_pkt.heroes[0].ammo !== 3'd6 || state_pkt.heroes[1].ammo !== 3'd6 ||
-        state_pkt.nexus_hp[0] !== 12'd1500) begin
+        state_pkt.nexus_hp[0] !== 12'd3000) begin
       $display("[FAIL] Initial state mismatch: p1_hp=%0d p2_hp=%0d p1_ammo=%0d p2_ammo=%0d",
                state_pkt.heroes[0].hp, state_pkt.heroes[1].hp,
                state_pkt.heroes[0].ammo, state_pkt.heroes[1].ammo);

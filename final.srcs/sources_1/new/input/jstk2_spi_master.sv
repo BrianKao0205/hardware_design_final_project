@@ -99,8 +99,8 @@ module jstk2_spi_master #(
         end
 
         ST_CS_WAIT: begin
-          // Wait 15 us (1500 clks) after CS_N asserted
-          if (timer >= 17'd1500) begin
+          // Wait 25 us (2500 clks) after CS_N asserted for JSTK2 PIC24 margin
+          if (timer >= 17'd2500) begin
             timer      <= 17'd0;
             bit_idx    <= 3'd7;
             tx_shift   <= 8'h00; // Standard read command (all 0x00)
@@ -114,7 +114,7 @@ module jstk2_spi_master #(
         end
 
         ST_SHIFT: begin
-          if (timer >= 17'd49) begin // 500 ns half-period -> 1 MHz SCLK
+          if (timer >= 17'd99) begin // 1000 ns half-period -> 500 kHz SCLK (2x margin)
             timer <= 17'd0;
             if (!sclk_phase) begin
               // Rising edge: sample MISO (SPI Mode 0)
@@ -145,8 +145,8 @@ module jstk2_spi_master #(
         end
 
         ST_BYTE_GAP: begin
-          // Wait 10 us (1000 clks) between bytes per JSTK2 datasheet
-          if (timer >= 17'd1000) begin
+          // Wait 20 us (2000 clks) between bytes per JSTK2 datasheet (2x margin)
+          if (timer >= 17'd2000) begin
             timer      <= 17'd0;
             bit_idx    <= 3'd7;
             tx_shift   <= 8'h00;
@@ -181,13 +181,15 @@ module jstk2_spi_master #(
 
   // Debounce trigger (2-sample filter @ 1 kHz poll = 2 ms) + button fallback
   logic trig_d1, trig_deb;
+  logic jstk_trig_now;
+  assign jstk_trig_now = rx_bytes[4][1] | rx_bytes[4][0];
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       trig_d1  <= 1'b0;
       trig_deb <= 1'b0;
     end else if (state == ST_FINISH) begin
-      trig_d1  <= jstk_trig_raw;
-      if (trig_d1 == jstk_trig_raw) trig_deb <= jstk_trig_raw;
+      trig_d1  <= jstk_trig_now;
+      if (trig_d1 == jstk_trig_now) trig_deb <= jstk_trig_now;
     end
   end
 

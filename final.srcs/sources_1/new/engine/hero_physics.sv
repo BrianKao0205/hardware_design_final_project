@@ -34,6 +34,7 @@ module hero_physics (
   input  logic                    wall_blk_xy    = 1'b0,
   input  logic                    wall_blk_xonly = 1'b0,
   input  logic                    wall_blk_yonly = 1'b0,
+  input  logic                    wall_blk_mid   = 1'b0,
   output game_pkg::px_t           try_x_out,
   output game_pkg::px_t           try_y_out,
   output game_pkg::px_t           mid_x_out,
@@ -142,7 +143,7 @@ module hero_physics (
     ok_xy    = is_walkable(tile_xy)    && !wall_blk_xy    && !obs_blk_xy;
     ok_xonly = is_walkable(tile_xonly) && !wall_blk_xonly && !obs_blk_xonly;
     ok_yonly = is_walkable(tile_yonly) && !wall_blk_yonly && !obs_blk_yonly;
-    ok_mid   = is_walkable(tile_mid)   && !obs_blk_mid;
+    ok_mid   = is_walkable(tile_mid)   && !wall_blk_mid   && !obs_blk_mid;
 
     // Resolve movement using fetched map_tiles.mem tile IDs + solid obstacle masks
     next_x_fp = hero_in.x_fp;
@@ -179,10 +180,10 @@ module hero_physics (
         final_tid = tile_xy;
       end else begin
         hit_wall = 1'b1;
-        if (try_x != cur_x && ok_xonly) begin
+        if (!dash_active && try_x != cur_x && ok_xonly) begin
           next_x_fp = cand_x_fp[15:0];
           final_tid = tile_xonly;
-        end else if (try_y != cur_y && ok_yonly) begin
+        end else if (!dash_active && try_y != cur_y && ok_yonly) begin
           next_y_fp = cand_y_fp[15:0];
           final_tid = tile_yonly;
         end else begin
