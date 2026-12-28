@@ -26,6 +26,7 @@ module tb_game_engine;
     .rst_n            (rst_n),
     .tick_60hz        (tick_60hz),
     .start_match_btn  (1'b0),
+    .cover_start_btn  (1'b0),
     .p1_in            (p1_in),
     .p2_in            (p2_in),
     .state_pkt        (state_pkt),
