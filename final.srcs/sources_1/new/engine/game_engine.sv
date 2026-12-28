@@ -1451,7 +1451,7 @@ module game_engine #(
   // 6a. 100 MHz Boundary Divider & Handshake (8-cycle multicycle eng_ce_r)
   // ==========================================================================
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n || start_match_btn) begin
+    if (!rst_n) begin
       eng_div_cnt     <= 3'd0;
       eng_ce_r        <= 1'b0;
       tick_pending_r  <= 1'b0;

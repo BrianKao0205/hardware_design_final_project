@@ -108,9 +108,12 @@ module pmod_comm_slave #(
     .rx_data  (uart_rx_data)
   );
 
+  localparam logic [15:0] RX_IDLE_CLKS = 16'(CLKS_PER_BIT * 40);
+
   logic [STATE_PKT_BITS-1:0] rx_shreg;
   logic [8:0]                rx_byte_cnt;
   logic [7:0]                rx_xor;
+  logic [15:0]               rx_idle_cnt;
   logic [23:0]               link_wdog;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -118,6 +121,7 @@ module pmod_comm_slave #(
       rx_shreg       <= '0;
       rx_byte_cnt    <= 9'd0;
       rx_xor         <= 8'h00;
+      rx_idle_cnt    <= 16'd0;
       state_valid    <= 1'b0;
       state_pkt_out  <= '0;
       master_link_ok <= 1'b0;
@@ -132,6 +136,7 @@ module pmod_comm_slave #(
       end
 
       if (uart_rx_valid) begin
+        rx_idle_cnt <= 16'd0;
         if (rx_byte_cnt == 9'd0) begin
           if (uart_rx_data == PKT_SYNC_STATE) begin
             rx_shreg    <= {rx_shreg[STATE_PKT_BITS-9:0], uart_rx_data};
@@ -150,6 +155,13 @@ module pmod_comm_slave #(
           rx_shreg    <= {rx_shreg[STATE_PKT_BITS-9:0], uart_rx_data};
           rx_xor      <= rx_xor ^ uart_rx_data;
           rx_byte_cnt <= rx_byte_cnt + 9'd1;
+        end
+      end else if (rx_byte_cnt != 9'd0) begin
+        if (rx_idle_cnt >= RX_IDLE_CLKS) begin
+          rx_byte_cnt <= 9'd0;
+          rx_idle_cnt <= 16'd0;
+        end else begin
+          rx_idle_cnt <= rx_idle_cnt + 16'd1;
         end
       end
     end

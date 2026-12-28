@@ -39,6 +39,7 @@ module state_buffer (
       display_state <= '0;
       // Default visible starting state before first Master packet arrives
       display_state.phase              <= PHASE_WAIT;
+      display_state.boss.respawn_sec   <= 7'd127;
       display_state.heroes[1].alive    <= 1'b1;
       display_state.heroes[1].x        <= HERO_2P_SPAWN_X;
       display_state.heroes[1].y        <= HERO_2P_SPAWN_Y;
