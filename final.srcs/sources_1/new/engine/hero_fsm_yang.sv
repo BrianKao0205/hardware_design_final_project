@@ -39,6 +39,9 @@ module hero_fsm_yang (
   output logic                      reveal_pulse,
   output game_pkg::hero_anim_e      skill_anim_override,
   output logic                      skill_anim_valid,
+  output logic                      charging_out,
+  output logic [4:0]                charge_dir_out,
+  output logic [4:0]                charge_ticks_out,
   output game_pkg::proj_spawn_req_t proj_req
 );
   import game_pkg::*;
@@ -46,6 +49,10 @@ module hero_fsm_yang (
   logic       charging_r;
   logic [4:0] charge_ticks_r;
   logic [4:0] charge_dir_r;
+
+  assign charging_out     = charging_r;
+  assign charge_dir_out   = charge_dir_r;
+  assign charge_ticks_out = charge_ticks_r;
 
   px_t yx, yy;
 

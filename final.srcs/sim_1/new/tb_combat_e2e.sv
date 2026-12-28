@@ -56,6 +56,7 @@ module tb_combat_e2e;
     .rst_n            (rst_n),
     .tick_60hz        (tick_60hz),
     .start_match_btn  (1'b0),
+    .cover_start_btn  (1'b0),
     .p1_in            (p1_in),
     .p2_in            (p2_in),
     .state_pkt        (state_pkt),
@@ -79,6 +80,8 @@ module tb_combat_e2e;
   endtask
 
   initial begin
+    minion_state_t tb_m_tmp;
+    logic [$bits(minion_state_t)-1:0] tb_m_flat;
     p1_in = '0;
     p2_in = '0;
     p1_in.cursor_x = 10'd320;
@@ -124,8 +127,9 @@ module tb_combat_e2e;
     u_eng.heroes[0].y_fp = px_to_fp(12'd768);
     u_eng.heroes[1].x_fp = px_to_fp(12'd560);
     u_eng.heroes[1].y_fp = px_to_fp(12'd768);
-    // Place Yang cursor ON the 112 px aim circle (West: 320 - 112 = 208, 240)
-    p2_in.cursor_x = 10'd208;
+    // Place Yang cursor ON the 112 px aim circle toward Wang on 2P's flipped screen
+    // (Wang x=500 < Yang x=560 -> Wang appears to the RIGHT on 2P's screen: 320 + 112 = 432, 240)
+    p2_in.cursor_x = 10'd432;
     p2_in.cursor_y = 9'd240;
     step_frames(1);
 
@@ -220,14 +224,19 @@ module tb_combat_e2e;
     u_eng.heroes[0].hp         = 14'd3000;
     u_eng.heroes[0].aa_cd      = 12'd0;
     // Place 1P Minion behind Wang inside Tower range at (160, 610)
-    u_eng.minions[0].active    = 1'b1;
-    u_eng.minions[0].team      = TEAM_1P;
-    u_eng.minions[0].lane      = LANE_LEFT;
-    u_eng.minions[0].mtype     = MINION_MELEE;
-    u_eng.minions[0].x_fp      = px_to_fp(TOWER_X[2]);
-    u_eng.minions[0].y_fp      = px_to_fp(TOWER_Y[2] + 12'd58);
-    u_eng.minions[0].hp        = 14'd800;
-    u_eng.minions[0].max_hp    = 14'd800;
+    tb_m_tmp         = '0;
+    tb_m_tmp.active  = 1'b1;
+    tb_m_tmp.team    = TEAM_1P;
+    tb_m_tmp.lane    = LANE_LEFT;
+    tb_m_tmp.mtype   = MINION_MELEE;
+    tb_m_tmp.x_fp    = px_to_fp(TOWER_X[2]);
+    tb_m_tmp.y_fp    = px_to_fp(TOWER_Y[2] + 12'd58);
+    tb_m_tmp.hp      = 14'd800;
+    tb_m_tmp.max_hp  = 14'd800;
+    tb_m_tmp.atk_dmg = 12'd40;
+    tb_m_flat = tb_m_tmp;
+    u_eng.minions_ram[0] = tb_m_flat[$bits(minion_state_t)-2:0];
+    u_eng.m_active_r[0]  = 1'b1;
     // Keep Yang nearby under tower too (160, 560)
     u_eng.heroes[1].x_fp       = px_to_fp(TOWER_X[2]);
     u_eng.heroes[1].y_fp       = px_to_fp(TOWER_Y[2] + 12'd8);
@@ -235,9 +244,9 @@ module tb_combat_e2e;
 
     // Step 15 frames without Wang hurting Yang: Tower must shoot minion, Wang takes 0 dmg (>=3000)!
     step_frames(15);
-    if (state_pkt.heroes[0].hp < 14'd3000 || u_eng.minions[0].hp >= 14'd800) begin
+    if (state_pkt.heroes[0].hp < 14'd3000 || state_pkt.minions[0].hp >= 12'd800) begin
       $display("[FAIL] Tower minion-first failed: wang_hp=%0d (exp >=3000) min_hp=%0d (exp <800)",
-               state_pkt.heroes[0].hp, u_eng.minions[0].hp);
+               state_pkt.heroes[0].hp, state_pkt.minions[0].hp);
       errs++;
     end
 
@@ -252,7 +261,7 @@ module tb_combat_e2e;
                state_pkt.heroes[0].hp);
       errs++;
     end
-    u_eng.minions[0].active = 1'b0;
+    u_eng.m_active_r[0] = 1'b0;
 
     // ------------------------------------------------------------------------
     // Test 4c: Wang LMB Dash Knocks Up Enemy Minion (damage + airborne + stunned!)
@@ -260,14 +269,19 @@ module tb_combat_e2e;
     u_eng.heroes[0].x_fp   = px_to_fp(12'd460);
     u_eng.heroes[0].y_fp   = px_to_fp(12'd768);
     u_eng.heroes[0].lmb_cd = 12'd0;
-    u_eng.minions[1].active = 1'b1;
-    u_eng.minions[1].team   = TEAM_2P;
-    u_eng.minions[1].lane   = LANE_LEFT;
-    u_eng.minions[1].mtype  = MINION_MELEE;
-    u_eng.minions[1].x_fp   = px_to_fp(12'd500);
-    u_eng.minions[1].y_fp   = px_to_fp(12'd768);
-    u_eng.minions[1].hp     = 14'd800;
-    u_eng.minions[1].max_hp = 14'd800;
+    tb_m_tmp         = '0;
+    tb_m_tmp.active  = 1'b1;
+    tb_m_tmp.team    = TEAM_2P;
+    tb_m_tmp.lane    = LANE_LEFT;
+    tb_m_tmp.mtype   = MINION_MELEE;
+    tb_m_tmp.x_fp    = px_to_fp(12'd500);
+    tb_m_tmp.y_fp    = px_to_fp(12'd768);
+    tb_m_tmp.hp      = 14'd800;
+    tb_m_tmp.max_hp  = 14'd800;
+    tb_m_tmp.atk_dmg = 12'd40;
+    tb_m_flat = tb_m_tmp;
+    u_eng.minions_ram[1] = tb_m_flat[$bits(minion_state_t)-2:0];
+    u_eng.m_active_r[1]  = 1'b1;
     // Aim East ON the 112 px circle (screen 320 + 112 = 432, 240)
     p1_in.cursor_x = 10'd432;
     p1_in.cursor_y = 9'd240;
@@ -276,12 +290,12 @@ module tb_combat_e2e;
     step_frames(1);
     p1_in.mouse_l = 1'b0;
     step_frames(6);
-    if (!state_pkt.minions[1].knocked_up || state_pkt.minions[1].y >= 12'd768 || u_eng.minions[1].hp >= 14'd800) begin
+    if (!state_pkt.minions[1].knocked_up || state_pkt.minions[1].y >= 12'd768 || state_pkt.minions[1].hp >= 12'd800) begin
       $display("[FAIL] Wang LMB did not knock up minion (ku=%0b y=%0d hp=%0d)",
-               state_pkt.minions[1].knocked_up, state_pkt.minions[1].y, u_eng.minions[1].hp);
+               state_pkt.minions[1].knocked_up, state_pkt.minions[1].y, state_pkt.minions[1].hp);
       errs++;
     end
-    u_eng.minions[1].active = 1'b0;
+    u_eng.m_active_r[1]     = 1'b0;
     step_frames(16); // Let Wang's 20-tick LMB dash finish before Test 5 AA
 
     // ------------------------------------------------------------------------

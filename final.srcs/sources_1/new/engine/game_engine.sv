@@ -11,11 +11,14 @@
 // ============================================================================
 `timescale 1ns / 1ps
 
-module game_engine (
+module game_engine #(
+  parameter bit ENABLE_INTRO = 1'b0
+)(
   input  logic                      clk,
   input  logic                      rst_n,
   input  logic                      tick_60hz,
   input  logic                      start_match_btn,
+  input  logic                      cover_start_btn = 1'b0,
   input  game_pkg::player_input_t   p1_in,
   input  game_pkg::player_input_t   p2_in,
   output game_pkg::game_state_pkt_t state_pkt,
@@ -35,9 +38,22 @@ module game_engine (
   game_sec_t       game_sec;
   game_min_t       game_min;
   logic [5:0]      sec_in_min;  // 0..59 seconds per minute
+  // Intro cover (INIT), comic cutscene, per-player tutorial cards & spawn double-flash state (PHASE_WAIT)
+  logic            in_cover_r, cover_btn_prev_r;
+  logic [11:0]     intro_tick_r;
+  logic            p1_skip_r, p2_skip_r;
+  logic            p1_tut_done_r, p2_tut_done_r;
+  logic [2:0]      p1_tut_page_r, p2_tut_page_r;
+  logic [6:0]      spawn_flash_cnt_r;
+  logic            p1_ml_prev_r, p2_ml_prev_r;
+  logic            p1_aa_prev_r, p2_aa_prev_r;
 
   hero_state_t     heroes   [NUM_HEROES];
-  minion_state_t   minions  [MAX_MINIONS];
+  // Distributed RAM for 16 minions (0 BRAM, eliminates 1,500+ FFs and 16-way MUX LUTs!)
+  // NOTE: Flat bit-vector without reset so Vivado 2022.1 infers RAM32M cleanly.
+  localparam int MINION_BITS = $bits(minion_state_t);
+  (* ram_style = "distributed" *) logic [MINION_BITS-2:0] minions_ram [0:MAX_MINIONS-1];
+  logic [MAX_MINIONS-1:0] m_active_r;
   logic [2:0]      m_knock_timer [MAX_MINIONS]; // 0..7 (~0.75s @ /8 subsec) knock-up / stun for minions
   tower_state_t    towers   [NUM_TOWERS];
   nexus_state_t    nexus    [NUM_NEXUS];
@@ -125,12 +141,19 @@ module game_engine (
   logic [2:0]    eng_div_cnt;
   logic          eng_ce_r;
   logic          tick_pending_r;
-  player_input_t p1_in_eng, p2_in_eng;
+  player_input_t p1_in_eng, p2_in_eng, p2_in_world;
 
-  // Shared Single Dual-Port BRAM Map ROM (map_tiles.mem) for ALL Engine Physics
-  logic [12:0] phys_map_addr_a, phys_map_addr_b;
+  // 2P screen-relative movement flip (both players push UP to walk toward enemy base!)
+  always_comb begin
+    p2_in_world         = p2_in_eng;
+    p2_in_world.move_dx = -p2_in_eng.move_dx;
+    p2_in_world.move_dy = -p2_in_eng.move_dy;
+  end
+
+  // Shared Single Dual-Port BRAM Map ROM (128x192 @ 8px = 32768 x 4-bit) for ALL Engine Physics
+  logic [14:0] phys_map_addr_a, phys_map_addr_b;
   logic [3:0]  phys_map_tile_a, phys_map_tile_b;
-  map_tile_rom #(.ADDR_BITS(13), .FILE("map_tiles.mem")) u_phys_map (
+  map_tile_rom #(.ADDR_BITS(15), .FILE("map_tiles.mem")) u_phys_map (
     .clk    (clk),
     .ce     (eng_ce_r),
     .addr_a (phys_map_addr_a),
@@ -139,7 +162,7 @@ module game_engine (
     .tile_b (phys_map_tile_b)
   );
 
-  // Hero Physics (1P Wang & 2P Yang)
+  // Shared Single Hero Physics Instance (time-multiplexed across P1 & P2 -> saves ~450 LUTs!)
   logic        wang_dash_active, wang_dash_start;
   logic [4:0]  wang_dash_dir32;
   logic        yang_backhop_pulse, yang_blink_pulse;
@@ -148,14 +171,35 @@ module game_engine (
   logic [4:0]  yang_jump_dir_r;
   logic [4:0]  proj_sub_r;
   logic        proj_cur_active;
-  logic [1:0]  m_bram_sub_r;
+  logic [1:0]  m_phase_r;       // 0=scan targets/wp, 1=commit/issue BRAM, 2=wall slide/Y, 3=X-slide or melee defer
+  logic [4:0]  scan_idx_r;      // 0..23 sequential minion/structure scanner index
+  logic        scan_hit_atk_r, scan_hit_dr_r;
+  target_kind_e scan_hit_kind_r;
+  logic        scan_wp_arr_r;
+  logic        t_vang_in_rng_r;
+  logic [4:0]  scan_hit_idx_r;
+  px_t         scan_hit_x_r, scan_hit_y_r;
+  px_t         m_wp_x_w, m_wp_y_w;
+  logic [6:0]  bv_mask_r;
+  logic        bv_chk_hit_w;
+  logic        m_defer_valid_r;
+  combat_evt_t m_melee_defer_r;
+  logic [3:0]  m_rd_a_idx_w, m_rd_b_idx_w;
+  logic [MINION_BITS-1:0] m_ram_wd_flat_w;
+  logic [MINION_BITS-2:0] m_ram_wd_bits_w, m_ram_ra_bits_w, m_ram_rb_bits_w;
+  minion_state_t m_cur_w, m_scan_w;
+  logic        m_ram_we_w;
+  logic [3:0]  m_ram_wa_w;
+  minion_state_t m_ram_wd_w;
+  logic        sp_has_free_w;
+  logic [3:0]  sp_free_idx_w;
   logic        vang_m_found_r;
   logic [4:0]  vang_m_idx_r;
   px_t         vang_m_x_r, vang_m_y_r;
   logic        yang_m_found_r;
   px_t         yang_m_x_r, yang_m_y_r;
-  logic        yang_auto_valid;
-  px_t         yang_aa_tx_w, yang_aa_ty_w;
+  logic        yang_auto_valid_r;
+  px_t         yang_aa_tx_r, yang_aa_ty_r;
   px_t         m_cx_px_w, m_cy_px_w, m_nx_px_w, m_ny_px_w;
   px_t         lane_aim_sx_w, lane_aim_sy_w, lane_aim_tx_w, lane_aim_ty_w;
   px_t         sh_dir_sx_w, sh_dir_sy_w, sh_dir_tx_w, sh_dir_ty_w;
@@ -164,38 +208,126 @@ module game_engine (
   logic        m_cur_ku_w;
   logic [2:0]  m_cur_kt_w;
 
-  logic [12:0] p1_addr_xy, p1_addr_xonly, p1_addr_yonly, p1_addr_mid;
-  logic [12:0] p2_addr_xy, p2_addr_xonly, p2_addr_yonly, p2_addr_mid;
-  logic [3:0]  p1_tile_xy, p1_tile_xonly, p1_tile_yonly, p1_tile_mid;
-  logic [3:0]  p2_tile_xy, p2_tile_xonly, p2_tile_yonly, p2_tile_mid;
-  logic [12:0] proj_probe_addr;
+  logic        phys_sel_p2_w;
+  logic [14:0] phys_addr_xy, phys_addr_xonly, phys_addr_yonly, phys_addr_mid;
+  logic [3:0]  phys_tile_xy_r, phys_tile_xonly_r, phys_tile_yonly_r, phys_tile_mid_r;
+  logic        obs_blk_xy_r, obs_blk_xonly_r, obs_blk_yonly_r, obs_blk_mid_r;
+  px_t         phys_try_x_w, phys_try_y_w, phys_mid_x_w, phys_mid_y_w;
+  logic [3:0]  obs_idx_w;
+  logic        obs_active_w;
+  px_t         obs_x_w, obs_y_w, obs_rsum_w;
+  px_t         obs_cur_dx_w, obs_cur_dy_w, obs_cur_cheb_w;
+  px_t         obs_tx_dx_w, obs_ty_dy_w, obs_mx_dx_w, obs_my_dy_w;
+  px_t         obs_xy_cheb_w, obs_xo_cheb_w, obs_yo_cheb_w, obs_md_cheb_w;
+  logic        obs_hit_xy_w, obs_hit_xo_w, obs_hit_yo_w, obs_hit_md_w;
+  logic [4:0]  phys_pstep_w;
+  logic [14:0] proj_probe_addr;
+  fp_px_t      phys_nx_fp, phys_ny_fp;
+  dir8_e       phys_ndir;
+  logic [2:0]  phys_nbush;
+  logic        phys_in_fnt;
+  logic        p1_in_fnt_r, p2_in_fnt_r;
 
-  fp_px_t      p1_nx_fp, p1_ny_fp, p2_nx_fp, p2_ny_fp;
-  dir8_e       p1_ndir, p2_ndir;
-  logic [2:0]  p1_nbush, p2_nbush;
-  logic        p1_in_fnt, p2_in_fnt;
+  assign phys_sel_p2_w = (mf_state == MF_YANG_SETTLE) || (mf_state == MF_HERO_PHYS && loop_idx >= 5'd10);
+  assign phys_pstep_w  = (mf_state == MF_HERO_PHYS) ? ((loop_idx >= 5'd10) ? (loop_idx - 5'd10) : loop_idx) : 5'd0;
+  assign obs_idx_w     = (mf_state == MF_YANG_SETTLE && loop_idx >= 5'd1 && loop_idx <= 5'd9) ? (loop_idx - 5'd1) : phys_pstep_w[3:0];
+
+  // Single sequential solid-collision obstacle checker (9 solid entities -> 0 overlaps!)
+  always_comb begin
+    obs_active_w = 1'b0;
+    obs_x_w      = 12'd0;
+    obs_y_w      = 12'd0;
+    obs_rsum_w   = 12'd0;
+    case (obs_idx_w)
+      4'd0: begin // Enemy hero
+        obs_active_w = heroes[~phys_sel_p2_w].alive;
+        obs_x_w      = fp_to_px(heroes[~phys_sel_p2_w].x_fp);
+        obs_y_w      = fp_to_px(heroes[~phys_sel_p2_w].y_fp);
+        obs_rsum_w   = HITBOX_HERO_R + HITBOX_HERO_R; // 36 px
+      end
+      4'd1, 4'd2, 4'd3, 4'd4: begin // 4 Towers
+        obs_active_w = towers[obs_idx_w - 4'd1].alive;
+        obs_x_w      = TOWER_X[obs_idx_w - 4'd1];
+        obs_y_w      = TOWER_Y[obs_idx_w - 4'd1];
+        obs_rsum_w   = HITBOX_HERO_R + HITBOX_TOWER_R; // 44 px
+      end
+      4'd5: begin // Calculus Boss
+        obs_active_w = boss.alive;
+        obs_x_w      = fp_to_px(boss.x_fp);
+        obs_y_w      = fp_to_px(boss.y_fp);
+        obs_rsum_w   = HITBOX_HERO_R + HITBOX_BOSS_R; // 42 px
+      end
+      4'd6: begin // 1P Nexus
+        obs_active_w = nexus[0].alive;
+        obs_x_w      = NEXUS_1P_X;
+        obs_y_w      = NEXUS_1P_Y;
+        obs_rsum_w   = HITBOX_HERO_R + HITBOX_NEXUS_R; // 62 px
+      end
+      4'd7: begin // 2P Nexus
+        obs_active_w = nexus[1].alive;
+        obs_x_w      = NEXUS_2P_X;
+        obs_y_w      = NEXUS_2P_Y;
+        obs_rsum_w   = HITBOX_HERO_R + HITBOX_NEXUS_R; // 62 px
+      end
+      4'd8: begin // Vanguard
+        obs_active_w = vanguard.active;
+        obs_x_w      = fp_to_px(vanguard.x_fp);
+        obs_y_w      = fp_to_px(vanguard.y_fp);
+        obs_rsum_w   = HITBOX_HERO_R + HITBOX_VANG_R; // 38 px
+      end
+      default: ;
+    endcase
+
+    obs_cur_dx_w   = (fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp) >= obs_x_w) ?
+                     (fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp) - obs_x_w) :
+                     (obs_x_w - fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp));
+    obs_cur_dy_w   = (fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp) >= obs_y_w) ?
+                     (fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp) - obs_y_w) :
+                     (obs_y_w - fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp));
+    obs_tx_dx_w    = (phys_try_x_w >= obs_x_w) ? (phys_try_x_w - obs_x_w) : (obs_x_w - phys_try_x_w);
+    obs_ty_dy_w    = (phys_try_y_w >= obs_y_w) ? (phys_try_y_w - obs_y_w) : (obs_y_w - phys_try_y_w);
+    obs_mx_dx_w    = (phys_mid_x_w >= obs_x_w) ? (phys_mid_x_w - obs_x_w) : (obs_x_w - phys_mid_x_w);
+    obs_my_dy_w    = (phys_mid_y_w >= obs_y_w) ? (phys_mid_y_w - obs_y_w) : (obs_y_w - phys_mid_y_w);
+
+    obs_cur_cheb_w = (obs_cur_dx_w >= obs_cur_dy_w) ? obs_cur_dx_w : obs_cur_dy_w;
+    obs_xy_cheb_w  = (obs_tx_dx_w  >= obs_ty_dy_w)  ? obs_tx_dx_w  : obs_ty_dy_w;
+    obs_xo_cheb_w  = (obs_tx_dx_w  >= obs_cur_dy_w) ? obs_tx_dx_w  : obs_cur_dy_w;
+    obs_yo_cheb_w  = (obs_cur_dx_w >= obs_ty_dy_w)  ? obs_cur_dx_w : obs_ty_dy_w;
+    obs_md_cheb_w  = (obs_mx_dx_w  >= obs_my_dy_w)  ? obs_mx_dx_w  : obs_my_dy_w;
+
+    if (mf_state == MF_YANG_SETTLE && (yang_jump_blink_r || yang_jump_backhop_r)) begin
+      obs_hit_xy_w = obs_active_w && (obs_xy_cheb_w < obs_rsum_w);
+      obs_hit_xo_w = 1'b0;
+      obs_hit_yo_w = 1'b0;
+      obs_hit_md_w = obs_active_w && (obs_md_cheb_w < obs_rsum_w);
+    end else begin
+      obs_hit_xy_w = obs_active_w && (obs_xy_cheb_w < obs_rsum_w) && (obs_cur_cheb_w >= obs_rsum_w || obs_xy_cheb_w <= obs_cur_cheb_w);
+      obs_hit_xo_w = obs_active_w && (obs_xo_cheb_w < obs_rsum_w) && (obs_cur_cheb_w >= obs_rsum_w || obs_xo_cheb_w <= obs_cur_cheb_w);
+      obs_hit_yo_w = obs_active_w && (obs_yo_cheb_w < obs_rsum_w) && (obs_cur_cheb_w >= obs_rsum_w || obs_yo_cheb_w <= obs_cur_cheb_w);
+      obs_hit_md_w = 1'b0;
+    end
+  end
 
   // Multiplex the single shared dual-port BRAM across Hero Physics, Minions & Projectiles
   always_comb begin
-    phys_map_addr_a = p1_addr_xy;
-    phys_map_addr_b = p1_addr_xonly;
+    phys_map_addr_a = phys_addr_xy;
+    phys_map_addr_b = phys_addr_xonly;
     if (mf_state == MF_HERO_PHYS) begin
-      case (loop_idx)
-        5'd0: begin phys_map_addr_a = p1_addr_xy;    phys_map_addr_b = p1_addr_xonly; end
-        5'd1: begin phys_map_addr_a = p1_addr_yonly; phys_map_addr_b = p1_addr_mid;   end
-        5'd2: begin phys_map_addr_a = p2_addr_xy;    phys_map_addr_b = p2_addr_xonly; end
-        default: begin phys_map_addr_a = p2_addr_yonly; phys_map_addr_b = p2_addr_mid; end
+      case (phys_pstep_w[1:0])
+        2'd0:    begin phys_map_addr_a = phys_addr_xy;    phys_map_addr_b = phys_addr_xonly; end
+        2'd1:    begin phys_map_addr_a = phys_addr_yonly; phys_map_addr_b = phys_addr_mid;   end
+        default: begin phys_map_addr_a = phys_addr_xy;    phys_map_addr_b = phys_addr_xonly; end
       endcase
     end else if (mf_state == MF_YANG_SETTLE) begin
-      phys_map_addr_a = p2_addr_xy;
-      phys_map_addr_b = p2_addr_mid;
+      phys_map_addr_a = phys_addr_xy;
+      phys_map_addr_b = phys_addr_mid;
     end else if (mf_state == MF_MINION_LOOP) begin
-      if (m_bram_sub_r == 2'd0) begin
-        phys_map_addr_a = {m_ny_px_w[10:4], m_nx_px_w[9:4]}; // (nx, ny)
-        phys_map_addr_b = {m_ny_px_w[10:4], m_cx_px_w[9:4]}; // (cur_x, ny) Y-slide
+      if (m_phase_r == 2'd1) begin
+        phys_map_addr_a = {m_ny_px_w[10:TILE_SHIFT], m_nx_px_w[9:TILE_SHIFT]}; // (nx, ny)
+        phys_map_addr_b = {m_ny_px_w[10:TILE_SHIFT], m_cx_px_w[9:TILE_SHIFT]}; // (cur_x, ny) Y-slide
       end else begin
-        phys_map_addr_a = {m_cy_px_w[10:4], m_nx_px_w[9:4]}; // (nx, cur_y) X-slide
-        phys_map_addr_b = {m_cy_px_w[10:4], m_cx_px_w[9:4]};
+        phys_map_addr_a = {m_cy_px_w[10:TILE_SHIFT], m_nx_px_w[9:TILE_SHIFT]}; // (nx, cur_y) X-slide
+        phys_map_addr_b = {m_cy_px_w[10:TILE_SHIFT], m_cx_px_w[9:TILE_SHIFT]};
       end
     end else if (mf_state == MF_PROJ_LOOP) begin
       phys_map_addr_a = proj_probe_addr;
@@ -203,53 +335,36 @@ module game_engine (
     end
   end
 
-  hero_physics u_phys_p1 (
-    .hero_in         (heroes[0]),
-    .p_in            (p1_in_eng),
-    .dash_active     (wang_dash_active),
-    .dash_dir32      (wang_dash_dir32),
-    .backhop_pulse   (1'b0),
-    .backhop_dir32   (5'd0),
-    .blink_pulse     (1'b0),
-    .blink_dir32     (5'd0),
-    .addr_xy         (p1_addr_xy),
-    .addr_xonly      (p1_addr_xonly),
-    .addr_yonly      (p1_addr_yonly),
-    .addr_mid        (p1_addr_mid),
-    .tile_xy         (p1_tile_xy),
-    .tile_xonly      (p1_tile_xonly),
-    .tile_yonly      (p1_tile_yonly),
-    .tile_mid        (p1_tile_mid),
-    .next_x_fp       (p1_nx_fp),
-    .next_y_fp       (p1_ny_fp),
-    .next_facing     (p1_ndir),
-    .next_bush_id    (p1_nbush),
-    .in_own_fountain (p1_in_fnt),
-    .hit_wall        ()
-  );
-
-  hero_physics u_phys_p2 (
-    .hero_in         (heroes[1]),
-    .p_in            (p2_in_eng),
-    .dash_active     (1'b0),
-    .dash_dir32      (5'd0),
-    .backhop_pulse   (yang_jump_backhop_r),
-    .backhop_dir32   (yang_jump_dir_r),
-    .blink_pulse     (yang_jump_blink_r),
-    .blink_dir32     (yang_jump_dir_r),
-    .addr_xy         (p2_addr_xy),
-    .addr_xonly      (p2_addr_xonly),
-    .addr_yonly      (p2_addr_yonly),
-    .addr_mid        (p2_addr_mid),
-    .tile_xy         (p2_tile_xy),
-    .tile_xonly      (p2_tile_xonly),
-    .tile_yonly      (p2_tile_yonly),
-    .tile_mid        (p2_tile_mid),
-    .next_x_fp       (p2_nx_fp),
-    .next_y_fp       (p2_ny_fp),
-    .next_facing     (p2_ndir),
-    .next_bush_id    (p2_nbush),
-    .in_own_fountain (p2_in_fnt),
+  hero_physics u_phys (
+    .hero_in         (phys_sel_p2_w ? heroes[1] : heroes[0]),
+    .p_in            (phys_sel_p2_w ? p2_in_world : p1_in_eng),
+    .dash_active     (phys_sel_p2_w ? 1'b0 : wang_dash_active),
+    .dash_dir32      (phys_sel_p2_w ? 5'd0 : wang_dash_dir32),
+    .backhop_pulse   (phys_sel_p2_w ? yang_jump_backhop_r : 1'b0),
+    .backhop_dir32   (phys_sel_p2_w ? yang_jump_dir_r : 5'd0),
+    .blink_pulse     (phys_sel_p2_w ? yang_jump_blink_r : 1'b0),
+    .blink_dir32     (phys_sel_p2_w ? yang_jump_dir_r : 5'd0),
+    .addr_xy         (phys_addr_xy),
+    .addr_xonly      (phys_addr_xonly),
+    .addr_yonly      (phys_addr_yonly),
+    .addr_mid        (phys_addr_mid),
+    .tile_xy         (phys_tile_xy_r),
+    .tile_xonly      (phys_tile_xonly_r),
+    .tile_yonly      (phys_tile_yonly_r),
+    .tile_mid        (phys_tile_mid_r),
+    .obs_blk_xy      (obs_blk_xy_r),
+    .obs_blk_xonly   (obs_blk_xonly_r),
+    .obs_blk_yonly   (obs_blk_yonly_r),
+    .obs_blk_mid     (obs_blk_mid_r),
+    .try_x_out       (phys_try_x_w),
+    .try_y_out       (phys_try_y_w),
+    .mid_x_out       (phys_mid_x_w),
+    .mid_y_out       (phys_mid_y_w),
+    .next_x_fp       (phys_nx_fp),
+    .next_y_fp       (phys_ny_fp),
+    .next_facing     (phys_ndir),
+    .next_bush_id    (phys_nbush),
+    .in_own_fountain (phys_in_fnt),
     .hit_wall        ()
   );
 
@@ -266,7 +381,9 @@ module game_engine (
     .clk                 (clk),
     .rst_n               (rst_n),
     .eng_ce              (eng_ce_r),
-    .step_en             (mf_state == MF_WANG_FSM),
+    .scan_en             (mf_state == MF_WANG_FSM && loop_idx < 5'd10),
+    .chk_idx             (loop_idx[3:0]),
+    .step_en             (mf_state == MF_WANG_FSM && loop_idx == 5'd10),
     .wang                (heroes[0]),
     .wang_stats          (wang_stats),
     .p1_in               (p1_in_eng),
@@ -299,6 +416,8 @@ module game_engine (
   logic            y_set_aa, y_set_lmb, y_set_rmb, y_set_mmb, y_reveal;
   hero_anim_e      y_anim_ovr;
   logic            y_anim_val;
+  logic            yang_charging_w;
+  logic [4:0]      yang_charge_dir_w, yang_charge_ticks_w;
   proj_spawn_req_t y_proj_req;
   logic            yang_interrupt_pulse;
 
@@ -306,10 +425,10 @@ module game_engine (
     .clk                 (clk),
     .rst_n               (rst_n),
     .eng_ce              (eng_ce_r),
-    .step_en             (mf_state == MF_YANG_FSM),
+    .step_en             (mf_state == MF_YANG_FSM && loop_idx == 5'd7),
     .yang                (heroes[1]),
     .yang_stats          (yang_stats),
-    .p2_in               (p2_in_eng),
+    .p2_in               (p2_in_world),
     .aim_dir32_in        (shared_dir32_w),
     .interrupt_pulse     (yang_interrupt_pulse),
     .backhop_pulse       (yang_backhop_pulse),
@@ -327,6 +446,9 @@ module game_engine (
     .reveal_pulse        (y_reveal),
     .skill_anim_override (y_anim_ovr),
     .skill_anim_valid    (y_anim_val),
+    .charging_out        (yang_charging_w),
+    .charge_dir_out      (yang_charge_dir_w),
+    .charge_ticks_out    (yang_charge_ticks_w),
     .proj_req            (y_proj_req)
   );
 
@@ -360,9 +482,18 @@ module game_engine (
   lane_unit_ctrl u_lane_ctrl (
     .is_struct_mode        (mf_state == MF_TOWER_LOOP),
     .hero_visible_to_enemy (hero_visible_to_enemy),
-    .m_in                  (minions[loop_idx[3:0]]),
+    .scan_hit_atk_in       (scan_hit_atk_r),
+    .scan_hit_dr_in        (scan_hit_dr_r),
+    .scan_hit_kind_in      (scan_hit_kind_r),
+    .scan_wp_arr_in        (scan_wp_arr_r),
+    .scan_vang_in_rng_in   (t_vang_in_rng_r),
+    .scan_hit_idx_in       (scan_hit_idx_r),
+    .scan_hit_x_in         (scan_hit_x_r),
+    .scan_hit_y_in         (scan_hit_y_r),
+    .m_wp_x_out            (m_wp_x_w),
+    .m_wp_y_out            (m_wp_y_w),
+    .m_in                  (m_cur_w),
     .heroes                (heroes),
-    .minions               (minions),
     .towers                (towers),
     .nexus                 (nexus),
     .vanguard              (vanguard),
@@ -398,6 +529,9 @@ module game_engine (
   logic            v_atk_fired, v_cleave_pulse;
 
   boss_vanguard_ctrl u_boss_vang (
+    .bv_chk_idx            (loop_idx[2:0]),
+    .bv_mask_in            (bv_mask_r),
+    .bv_chk_hit            (bv_chk_hit_w),
     .boss                  (boss),
     .vanguard              (vanguard),
     .heroes                (heroes),
@@ -434,16 +568,16 @@ module game_engine (
     pool_aoe_spawn  = '0;
 
     if (y_proj_req.valid)                                                                        pool_proj_spawn = y_proj_req;
-    else if (mf_state == MF_MINION_LOOP && m_bram_sub_r == 2'd0 && !m_cur_ku_w && m_proj_req.valid) pool_proj_spawn = m_proj_req;
-    else if (mf_state == MF_TOWER_LOOP  && t_proj_req.valid)                                     pool_proj_spawn = t_proj_req;
+    else if (mf_state == MF_MINION_LOOP && m_phase_r == 2'd1 && !m_cur_ku_w && m_proj_req.valid) pool_proj_spawn = m_proj_req;
+    else if (mf_state == MF_TOWER_LOOP  && scan_idx_r == 5'd17 && t_proj_req.valid)              pool_proj_spawn = t_proj_req;
 
-    if (w_aoe_req.valid)                             pool_aoe_spawn = w_aoe_req;
-    else if (mf_state == MF_BOSS_VANG && boss_aoe_req.valid) pool_aoe_spawn = boss_aoe_req;
-    else if (mf_state == MF_BOSS_VANG && vang_aoe_req.valid) pool_aoe_spawn = vang_aoe_req;
+    if (w_aoe_req.valid)                                                      pool_aoe_spawn = w_aoe_req;
+    else if (mf_state == MF_BOSS_VANG && loop_idx == 5'd7 && boss_aoe_req.valid) pool_aoe_spawn = boss_aoe_req;
+    else if (mf_state == MF_BOSS_VANG && loop_idx == 5'd7 && vang_aoe_req.valid) pool_aoe_spawn = vang_aoe_req;
   end
 
   logic [3:0] proj_min_idx_w;
-  assign proj_min_idx_w = proj_sub_r[3:0] - 4'd2;
+  assign proj_min_idx_w = (proj_sub_r >= 5'd10) ? (proj_sub_r - 5'd10) : 4'd0;
 
   proj_aoe_pool u_proj_aoe (
     .clk             (clk),
@@ -453,11 +587,11 @@ module game_engine (
     .proj_tower_tgt_hero (t_shot_is_hero),
     .aoe_spawn           (pool_aoe_spawn),
     .proj_step_en    (mf_state == MF_PROJ_LOOP && proj_sub_r == 5'd1),
-    .proj_min_chk_en (mf_state == MF_PROJ_LOOP && proj_sub_r >= 5'd2),
+    .proj_chk_en     (mf_state == MF_PROJ_LOOP && proj_sub_r >= 5'd2 && proj_sub_r <= 5'd25),
+    .proj_chk_sub    (proj_sub_r),
     .proj_step_idx   (loop_idx[3:0]),
-    .proj_min_idx    (proj_min_idx_w),
-    .proj_min_in     (minions[proj_min_idx_w]),
-    .aoe_tick_en     (mf_state == MF_TIMERS_REGEN),
+    .proj_min_in     (m_cur_w),
+    .aoe_tick_en     (mf_state == MF_TIMERS_REGEN && loop_idx == 5'd0),
     .proj_cur_active (proj_cur_active),
     .proj_probe_addr (proj_probe_addr),
     .proj_probe_tile (phys_map_tile_a),
@@ -484,27 +618,38 @@ module game_engine (
   logic        arb_is_nexus, arb_no_minion_dr;
   logic [1:0]  arb_alive_towers;
 
+  logic [12:0] wang_m_dist_w;
+  px_t         burn_tx_w, burn_ty_w;
+  logic        burn_hit_w;
+  px_t         sc_max_d_w;
+
   always_comb begin
-    // Generate Wang RMB Burn event (Hero / Boss / Vanguard within 85 px)
-    burn_evt = '0;
-    if (mf_state == MF_WANG_BURN && wang_burn_active_frame && heroes[0].alive) begin
-      if (loop_idx == 5'd0 && heroes[1].alive &&
-          in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                   fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp), WANG_RMB_RADIUS_PX)) begin
+    // Generate Wang RMB Burn event (single shared in_range() across Hero/Boss/Vanguard!)
+    burn_evt  = '0;
+    burn_tx_w = fp_to_px(heroes[1].x_fp);
+    burn_ty_w = fp_to_px(heroes[1].y_fp);
+    if (loop_idx == 5'd1) begin
+      burn_tx_w = fp_to_px(boss.x_fp);
+      burn_ty_w = fp_to_px(boss.y_fp);
+    end else if (loop_idx == 5'd2) begin
+      burn_tx_w = fp_to_px(vanguard.x_fp);
+      burn_ty_w = fp_to_px(vanguard.y_fp);
+    end
+    burn_hit_w = in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
+                          burn_tx_w, burn_ty_w, WANG_RMB_RADIUS_PX);
+
+    if (mf_state == MF_WANG_BURN && wang_burn_active_frame && heroes[0].alive && burn_hit_w) begin
+      if (loop_idx == 5'd0 && heroes[1].alive) begin
         burn_evt.valid    = 1'b1;
         burn_evt.tgt_kind = TGT_HERO_2P;
         burn_evt.src      = DMG_SRC_HERO_1P;
         burn_evt.raw_dmg  = wang_stats.rmb_dmg;
-      end else if (loop_idx == 5'd1 && boss.alive &&
-                   in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                            fp_to_px(boss.x_fp), fp_to_px(boss.y_fp), WANG_RMB_RADIUS_PX)) begin
+      end else if (loop_idx == 5'd1 && boss.alive) begin
         burn_evt.valid    = 1'b1;
         burn_evt.tgt_kind = TGT_BOSS;
         burn_evt.src      = DMG_SRC_HERO_1P;
         burn_evt.raw_dmg  = wang_stats.rmb_dmg;
-      end else if (loop_idx == 5'd2 && vanguard.active && vanguard.team == TEAM_2P &&
-                   in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                            fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), WANG_RMB_RADIUS_PX)) begin
+      end else if (loop_idx == 5'd2 && vanguard.active && vanguard.team == TEAM_2P) begin
         burn_evt.valid    = 1'b1;
         burn_evt.tgt_kind = TGT_VANGUARD;
         burn_evt.src      = DMG_SRC_HERO_1P;
@@ -512,51 +657,49 @@ module game_engine (
       end
     end
 
-    // Generate Minion Splash / AA / Dash / EMP / Vanguard Cleave event (routed via Combat Arbiter for EXP!)
+    // Generate Minion Splash / AA / Dash / EMP / Vanguard Cleave event
+    // Uses ONE shared max(|dx|,|dy|) distance from the unified scanner (0 extra comparators!)
     splash_evt = '0;
-    if (mf_state == MF_MINION_SPLASH && minions[loop_idx[3:0]].active) begin
-      if (wang_aa_missed_struct && minions[loop_idx[3:0]].team == TEAM_2P &&
-          in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                   fp_to_px(minions[loop_idx[3:0]].x_fp), fp_to_px(minions[loop_idx[3:0]].y_fp), WANG_AA_RANGE_PX + 12'd12)) begin
+    if (mf_state == MF_MINION_SPLASH && m_cur_w.active) begin
+      if (loop_idx < 5'd16) begin
+        if (wang_aa_missed_struct && m_cur_w.team == TEAM_2P &&
+            sc_max_d_w <= (WANG_AA_RANGE_PX + HITBOX_MINION_R)) begin
+          splash_evt.valid    = 1'b1;
+          splash_evt.tgt_kind = TGT_MINION;
+          splash_evt.tgt_idx  = {1'b0, loop_idx[3:0]};
+          splash_evt.src      = DMG_SRC_HERO_1P;
+          splash_evt.raw_dmg  = wang_stats.aa_dmg;
+        end else if (wang_dash_active && !dash_hit_min_mask[loop_idx[3:0]] && m_cur_w.team == TEAM_2P &&
+                     sc_max_d_w <= ((WANG_LMB_WIDTH_PX >> 1) + HITBOX_MINION_R)) begin
+          splash_evt.valid      = 1'b1;
+          splash_evt.tgt_kind   = TGT_MINION;
+          splash_evt.tgt_idx    = {1'b0, loop_idx[3:0]};
+          splash_evt.src        = DMG_SRC_HERO_1P;
+          splash_evt.raw_dmg    = wang_stats.lmb_dmg;
+          splash_evt.apply_stun = 1'b1;
+          splash_evt.stun_ticks = WANG_LMB_STUN_TICKS; // 0.75s Knock-up!
+        end else if (wang_mmb_emp_frame && m_cur_w.team == TEAM_2P &&
+                     sc_max_d_w <= WANG_MMB_RADIUS_PX) begin
+          splash_evt.valid      = 1'b1;
+          splash_evt.tgt_kind   = TGT_MINION;
+          splash_evt.tgt_idx    = {1'b0, loop_idx[3:0]};
+          splash_evt.src        = DMG_SRC_HERO_1P;
+          splash_evt.raw_dmg    = 12'd100;
+          splash_evt.apply_stun = 1'b1;
+          splash_evt.stun_ticks = WANG_MMB_STUN_TICKS; // 0.60s EMP Stun!
+        end else if (wang_burn_active_frame && m_cur_w.team == TEAM_2P &&
+                     sc_max_d_w <= WANG_RMB_RADIUS_PX) begin
+          splash_evt.valid    = 1'b1;
+          splash_evt.tgt_kind = TGT_MINION;
+          splash_evt.tgt_idx  = {1'b0, loop_idx[3:0]};
+          splash_evt.src      = DMG_SRC_HERO_1P;
+          splash_evt.raw_dmg  = wang_stats.wang_burn_minion_dmg;
+        end
+      end else if (vang_cleave_frame && vanguard.active && (m_cur_w.team != vanguard.team) &&
+                   sc_max_d_w <= VANGUARD_CLEAVE_PX) begin
         splash_evt.valid    = 1'b1;
         splash_evt.tgt_kind = TGT_MINION;
-        splash_evt.tgt_idx  = loop_idx;
-        splash_evt.src      = DMG_SRC_HERO_1P;
-        splash_evt.raw_dmg  = wang_stats.aa_dmg;
-      end else if (wang_dash_active && !dash_hit_min_mask[loop_idx[3:0]] && minions[loop_idx[3:0]].team == TEAM_2P &&
-                   in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                            fp_to_px(minions[loop_idx[3:0]].x_fp), fp_to_px(minions[loop_idx[3:0]].y_fp), 12'd34)) begin
-        splash_evt.valid      = 1'b1;
-        splash_evt.tgt_kind   = TGT_MINION;
-        splash_evt.tgt_idx    = loop_idx;
-        splash_evt.src        = DMG_SRC_HERO_1P;
-        splash_evt.raw_dmg    = wang_stats.lmb_dmg;
-        splash_evt.apply_stun = 1'b1;
-        splash_evt.stun_ticks = WANG_LMB_STUN_TICKS; // 0.75s Knock-up!
-      end else if (wang_mmb_emp_frame && minions[loop_idx[3:0]].team == TEAM_2P &&
-                   in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                            fp_to_px(minions[loop_idx[3:0]].x_fp), fp_to_px(minions[loop_idx[3:0]].y_fp), WANG_MMB_RADIUS_PX)) begin
-        splash_evt.valid      = 1'b1;
-        splash_evt.tgt_kind   = TGT_MINION;
-        splash_evt.tgt_idx    = loop_idx;
-        splash_evt.src        = DMG_SRC_HERO_1P;
-        splash_evt.raw_dmg    = 12'd100;
-        splash_evt.apply_stun = 1'b1;
-        splash_evt.stun_ticks = WANG_MMB_STUN_TICKS; // 0.60s EMP Stun!
-      end else if (wang_burn_active_frame && minions[loop_idx[3:0]].team == TEAM_2P &&
-                   in_range(fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp),
-                            fp_to_px(minions[loop_idx[3:0]].x_fp), fp_to_px(minions[loop_idx[3:0]].y_fp), WANG_RMB_RADIUS_PX)) begin
-        splash_evt.valid    = 1'b1;
-        splash_evt.tgt_kind = TGT_MINION;
-        splash_evt.tgt_idx  = loop_idx;
-        splash_evt.src      = DMG_SRC_HERO_1P;
-        splash_evt.raw_dmg  = wang_stats.wang_burn_minion_dmg;
-      end else if (vang_cleave_frame && vanguard.active && (minions[loop_idx[3:0]].team != vanguard.team) &&
-                   in_range(fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp),
-                            fp_to_px(minions[loop_idx[3:0]].x_fp), fp_to_px(minions[loop_idx[3:0]].y_fp), VANGUARD_CLEAVE_PX)) begin
-        splash_evt.valid    = 1'b1;
-        splash_evt.tgt_kind = TGT_MINION;
-        splash_evt.tgt_idx  = loop_idx;
+        splash_evt.tgt_idx  = {1'b0, loop_idx[3:0]};
         splash_evt.src      = DMG_SRC_VANGUARD;
         splash_evt.raw_dmg  = VANGUARD_MINION_DMG;
       end
@@ -579,16 +722,20 @@ module game_engine (
     end
 
     // Select which single event enters the Combat Arbiter on this cycle
+    // (Minion melee-vs-minion defers to m_phase_r == 3 so RAM has strictly 1 write/cycle!)
     active_evt = '0;
     if (mf_state == MF_WANG_SETTLE && w_evt.valid)
       active_evt = w_evt;
     else if (mf_state == MF_WANG_BURN && burn_evt.valid)
       active_evt = burn_evt;
-    else if (mf_state == MF_MINION_LOOP && m_bram_sub_r == 2'd0 && !m_cur_ku_w && m_melee_evt.valid)
+    else if (mf_state == MF_MINION_LOOP && m_phase_r == 2'd1 && !m_cur_ku_w &&
+             m_melee_evt.valid && m_melee_evt.tgt_kind != TGT_MINION)
       active_evt = m_melee_evt;
+    else if (mf_state == MF_MINION_LOOP && m_phase_r == 2'd3 && m_defer_valid_r)
+      active_evt = m_melee_defer_r;
     else if (mf_state == MF_MINION_SPLASH && splash_evt.valid)
       active_evt = splash_evt;
-    else if (mf_state == MF_BOSS_VANG && boss_evt.valid)
+    else if (mf_state == MF_BOSS_VANG && loop_idx == 5'd7 && boss_evt.valid)
       active_evt = boss_evt;
     else if (mf_state == MF_BOSS_EXTRA && boss_extra_evt.valid)
       active_evt = boss_extra_evt;
@@ -690,6 +837,29 @@ module game_engine (
     return wy[11:0];
   endfunction
 
+  // 2P inverted-perspective cursor unprojection (180-deg flip -> screen UP aims South!)
+  function automatic px_t screen_to_world_x_p2(input px_t hero_x, input logic [9:0] cur_x);
+    logic signed [13:0] h_vx, cam_x, vx, wx;
+    h_vx  = 14'sd1023 - $signed({2'b0, hero_x});
+    cam_x = h_vx - 14'sd320;
+    if (cam_x < 14'sd0) cam_x = 14'sd0;
+    else if (cam_x > $signed(MAP_W_PX - VGA_W)) cam_x = $signed(MAP_W_PX - VGA_W);
+    vx = cam_x + $signed({4'b0, cur_x});
+    wx = 14'sd1023 - vx;
+    return wx[11:0];
+  endfunction
+
+  function automatic px_t screen_to_world_y_p2(input px_t hero_y, input logic [8:0] cur_y);
+    logic signed [13:0] h_vy, cam_y, vy, wy;
+    h_vy  = 14'sd1535 - $signed({2'b0, hero_y});
+    cam_y = h_vy - 14'sd240;
+    if (cam_y < 14'sd0) cam_y = 14'sd0;
+    else if (cam_y > $signed(MAP_H_PX - VGA_H)) cam_y = $signed(MAP_H_PX - VGA_H);
+    vy = cam_y + $signed({5'b0, cur_y});
+    wy = 14'sd1535 - vy;
+    return wy[11:0];
+  endfunction
+
   // ==========================================================================
   // 5. Module-Scope Combinational Helpers (Zero inline 'automatic' for Vivado GUI)
   // ==========================================================================
@@ -739,15 +909,15 @@ module game_engine (
     evt_hero_new_exp = {1'b0, heroes[evt_ki].exp} + {1'b0, evt_vic_st.kill_exp_reward};
 
     evt_mi           = active_evt.tgt_idx[3:0];
-    evt_opp_h        = (minions[evt_mi].team == TEAM_1P) ? 1'b1 : 1'b0;
+    evt_opp_h        = (m_scan_w.team == TEAM_1P) ? 1'b1 : 1'b0;
     evt_is_lh        = (evt_opp_h == 1'b0 && active_evt.src == DMG_SRC_HERO_1P) ||
                        (evt_opp_h == 1'b1 && active_evt.src == DMG_SRC_HERO_2P);
     evt_in_xp        = heroes[evt_opp_h].alive &&
-                       in_range(fp_to_px(minions[evt_mi].x_fp), fp_to_px(minions[evt_mi].y_fp),
+                       in_range(fp_to_px(m_scan_w.x_fp), fp_to_px(m_scan_w.y_fp),
                                 fp_to_px(heroes[evt_opp_h].x_fp), fp_to_px(heroes[evt_opp_h].y_fp), EXP_SHARE_RADIUS_PX);
-    evt_min_gained   = (minions[evt_mi].mtype == MINION_MELEE)  ? (evt_is_lh ? MELEE_EXP_LASTHIT  : MELEE_EXP_PASSIVE)  :
-                       (minions[evt_mi].mtype == MINION_RANGED) ? (evt_is_lh ? RANGED_EXP_LASTHIT : RANGED_EXP_PASSIVE) :
-                                                                  (evt_is_lh ? CANNON_EXP_LASTHIT : CANNON_EXP_PASSIVE);
+    evt_min_gained   = (m_scan_w.mtype == MINION_MELEE)  ? (evt_is_lh ? MELEE_EXP_LASTHIT  : MELEE_EXP_PASSIVE)  :
+                       (m_scan_w.mtype == MINION_RANGED) ? (evt_is_lh ? RANGED_EXP_LASTHIT : RANGED_EXP_PASSIVE) :
+                                                           (evt_is_lh ? CANNON_EXP_LASTHIT : CANNON_EXP_PASSIVE);
     evt_min_hst      = evt_opp_h ? yang_stats : wang_stats;
     evt_min_new_exp  = {1'b0, heroes[evt_opp_h].exp} + {1'b0, evt_min_gained};
 
@@ -766,73 +936,32 @@ module game_engine (
     sec_pulse_w      = (subsec_cnt == 6'd59);
     hst_arr[0]       = wang_stats;
     hst_arr[1]       = yang_stats;
-    in_fnt_arr[0]    = p1_in_fnt;
-    in_fnt_arr[1]    = p2_in_fnt;
+    in_fnt_arr[0]    = p1_in_fnt_r;
+    in_fnt_arr[1]    = p2_in_fnt_r;
 
     reg_add_arr[0]   = ({6'd0, wang_stats.hp_regen_ps} << ((heroes[0].ooc_timer >= WANG_OOC_TICKS) ? 1 : 0))
-                     + (p1_in_fnt ? wang_stats.fountain_heal_ps : 14'd0);
+                     + (p1_in_fnt_r ? wang_stats.fountain_heal_ps : 14'd0);
     reg_add_arr[1]   = {6'd0, yang_stats.hp_regen_ps}
-                     + (p2_in_fnt ? yang_stats.fountain_heal_ps : 14'd0);
+                     + (p2_in_fnt_r ? yang_stats.fountain_heal_ps : 14'd0);
 
     same_bush_w              = (heroes[0].bush_id != 3'd0) && (heroes[0].bush_id == heroes[1].bush_id);
     hero_visible_to_enemy[0] = (heroes[0].bush_id == 3'd0) || same_bush_w || bush_exposed[0];
     hero_visible_to_enemy[1] = (heroes[1].bush_id == 3'd0) || same_bush_w || bush_exposed[1];
 
     // Minion pixel coordinates & single shared knock-up lookup for loop_idx
-    m_cx_px_w  = fp_to_px(minions[loop_idx[3:0]].x_fp);
-    m_cy_px_w  = fp_to_px(minions[loop_idx[3:0]].y_fp);
+    m_cx_px_w  = fp_to_px(m_cur_w.x_fp);
+    m_cy_px_w  = fp_to_px(m_cur_w.y_fp);
     m_nx_px_w  = fp_to_px(m_nx_fp);
     m_ny_px_w  = fp_to_px(m_ny_fp);
     m_cur_kt_w = m_knock_timer[loop_idx[3:0]];
     m_cur_ku_w = (m_cur_kt_w != 3'd0);
 
-    // 2P Yang AA Auto-Aim Target (Hero > Vanguard > Boss > 1P Minion > 1P Towers > 1P Nexus)
-    yang_auto_valid = 1'b0;
-    yang_aa_tx_w    = heroes[1].aim_world_x;
-    yang_aa_ty_w    = heroes[1].aim_world_y;
-    if (heroes[1].alive) begin
-      if (heroes[0].alive && hero_visible_to_enemy[0] &&
-          in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp),
-                   fp_to_px(heroes[0].x_fp), fp_to_px(heroes[0].y_fp), YANG_AA_RANGE_PX)) begin
-        yang_auto_valid = 1'b1;
-        yang_aa_tx_w    = fp_to_px(heroes[0].x_fp);
-        yang_aa_ty_w    = fp_to_px(heroes[0].y_fp);
-      end else if (vanguard.active && vanguard.team == TEAM_1P &&
-                   in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp),
-                            fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), YANG_AA_RANGE_PX)) begin
-        yang_auto_valid = 1'b1;
-        yang_aa_tx_w    = fp_to_px(vanguard.x_fp);
-        yang_aa_ty_w    = fp_to_px(vanguard.y_fp);
-      end else if (boss.alive &&
-                   in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp),
-                            fp_to_px(boss.x_fp), fp_to_px(boss.y_fp), YANG_AA_RANGE_PX)) begin
-        yang_auto_valid = 1'b1;
-        yang_aa_tx_w    = fp_to_px(boss.x_fp);
-        yang_aa_ty_w    = fp_to_px(boss.y_fp);
-      end else if (yang_m_found_r) begin
-        yang_auto_valid = 1'b1;
-        yang_aa_tx_w    = yang_m_x_r;
-        yang_aa_ty_w    = yang_m_y_r;
-      end else if (towers[0].alive &&
-                   in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp), TOWER_X[0], TOWER_Y[0], YANG_AA_RANGE_PX)) begin
-        yang_auto_valid = 1'b1;
-        yang_aa_tx_w    = TOWER_X[0];
-        yang_aa_ty_w    = TOWER_Y[0];
-      end else if (towers[1].alive &&
-                   in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp), TOWER_X[1], TOWER_Y[1], YANG_AA_RANGE_PX)) begin
-        yang_auto_valid = 1'b1;
-        yang_aa_tx_w    = TOWER_X[1];
-        yang_aa_ty_w    = TOWER_Y[1];
-      end else if (nexus[0].alive &&
-                   in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp), NEXUS_1P_X, NEXUS_1P_Y, YANG_AA_RANGE_PX)) begin
-        yang_auto_valid = 1'b1;
-        yang_aa_tx_w    = NEXUS_1P_X;
-        yang_aa_ty_w    = NEXUS_1P_Y;
-      end
-    end
+    // Single sequential minion scanner comb helper (used in MF_MINION_LOOP & MF_TOWER_LOOP)
+    // AND single sequential Yang AA auto-aim comparator (used in MF_YANG_FSM)
+    // Declared just after this block via module-scope signals.
 
     // Single Shared vec_to_dir32 across Wang, Yang, Minions & Towers (saves ~900 LUTs!)
-    y_use_auto_w = yang_auto_valid && p2_in_eng.trigger_aa && !(p2_in_eng.mouse_l || p2_in_eng.mouse_r || p2_in_eng.mouse_m);
+    y_use_auto_w = yang_auto_valid_r && p2_in_world.trigger_aa && !(p2_in_world.mouse_l || p2_in_world.mouse_r || p2_in_world.mouse_m);
     if (mf_state == MF_WANG_FSM) begin
       sh_dir_sx_w = fp_to_px(heroes[0].x_fp);
       sh_dir_sy_w = fp_to_px(heroes[0].y_fp);
@@ -841,8 +970,8 @@ module game_engine (
     end else if (mf_state == MF_YANG_FSM) begin
       sh_dir_sx_w = fp_to_px(heroes[1].x_fp);
       sh_dir_sy_w = fp_to_px(heroes[1].y_fp);
-      sh_dir_tx_w = y_use_auto_w ? yang_aa_tx_w : heroes[1].aim_world_x;
-      sh_dir_ty_w = y_use_auto_w ? yang_aa_ty_w : heroes[1].aim_world_y;
+      sh_dir_tx_w = y_use_auto_w ? yang_aa_tx_r : heroes[1].aim_world_x;
+      sh_dir_ty_w = y_use_auto_w ? yang_aa_ty_r : heroes[1].aim_world_y;
     end else begin
       sh_dir_sx_w = lane_aim_sx_w;
       sh_dir_sy_w = lane_aim_sy_w;
@@ -875,10 +1004,10 @@ module game_engine (
         pop_valid_w = heroes[evt_hi].alive && (arb_eff_dmg > 12'd0);
       end
       TGT_MINION: begin
-        pop_x_w     = fp_to_px(minions[evt_mi].x_fp);
-        pop_y_w     = fp_to_px(minions[evt_mi].y_fp);
+        pop_x_w     = fp_to_px(m_scan_w.x_fp);
+        pop_y_w     = fp_to_px(m_scan_w.y_fp);
         pop_dmg_w   = active_evt.raw_dmg;
-        pop_valid_w = minions[evt_mi].active && (active_evt.raw_dmg > 12'd0);
+        pop_valid_w = m_scan_w.active && (active_evt.raw_dmg > 12'd0);
       end
       TGT_TOWER: begin
         pop_x_w     = TOWER_X[evt_ti];
@@ -927,10 +1056,10 @@ module game_engine (
         thud_team_w = 1'b1;
       end
       TGT_MINION: begin
-        thud_hp_w   = minions[thud_idx_w].active ? minions[thud_idx_w].hp : 14'd0;
-        thud_max_w  = minions[thud_idx_w].max_hp;
-        thud_sub_w  = minions[thud_idx_w].mtype;
-        thud_team_w = minions[thud_idx_w].team;
+        thud_hp_w   = m_cur_w.active ? m_cur_w.hp : 14'd0;
+        thud_max_w  = m_cur_w.max_hp;
+        thud_sub_w  = m_cur_w.mtype;
+        thud_team_w = m_cur_w.team;
       end
       TGT_TOWER: begin
         thud_hp_w   = towers[thud_idx_w[1:0]].alive ? towers[thud_idx_w[1:0]].hp : 14'd0;
@@ -972,9 +1101,261 @@ module game_engine (
       5'd19:   begin pack_num_w = vanguard.hp;           pack_den_w = vanguard.max_hp; end
       5'd20,
       5'd21:   begin pack_num_w = thud_hp_w;             pack_den_w = thud_max_w; end
-      default: begin pack_num_w = minions[loop_idx[3:0]].hp; pack_den_w = minions[loop_idx[3:0]].max_hp; end
+      default: begin pack_num_w = m_cur_w.hp; pack_den_w = m_cur_w.max_hp; end
     endcase
     pack_q4_w = calc_ratio_q4(pack_num_w, pack_den_w);
+  end
+
+  // Distributed RAM 2-read port addresses & acyclic async reads (ZERO dependency on active_evt!)
+  always_comb begin
+    m_rd_a_idx_w = loop_idx[3:0];
+    if (mf_state == MF_PROJ_LOOP)
+      m_rd_a_idx_w = proj_min_idx_w;
+    else if (mf_state == MF_PACK_OUT && loop_idx >= 5'd20)
+      m_rd_a_idx_w = last_tgt_idx[loop_idx[0]];
+
+    if (mf_state == MF_MINION_LOOP && m_phase_r == 2'd0 && scan_idx_r >= 5'd2 && scan_idx_r <= 5'd17)
+      m_rd_b_idx_w = scan_idx_r - 5'd2;
+    else if (mf_state == MF_TOWER_LOOP && scan_idx_r < 5'd16)
+      m_rd_b_idx_w = scan_idx_r[3:0];
+    else if (mf_state == MF_MINION_LOOP && m_phase_r == 2'd3)
+      m_rd_b_idx_w = m_melee_defer_r.tgt_idx[3:0];
+    else if (mf_state == MF_MINION_SPLASH)
+      m_rd_b_idx_w = loop_idx[3:0];
+    else if (mf_state == MF_BOSS_EXTRA)
+      m_rd_b_idx_w = vang_evt_latched.tgt_idx[3:0];
+    else
+      m_rd_b_idx_w = proj_hit_evt.tgt_idx[3:0];
+  end
+
+  assign m_ram_ra_bits_w = minions_ram[m_rd_a_idx_w];
+  assign m_ram_rb_bits_w = minions_ram[m_rd_b_idx_w];
+  assign m_cur_w         = minion_state_t'({m_active_r[m_rd_a_idx_w], m_ram_ra_bits_w});
+  assign m_scan_w        = minion_state_t'({m_active_r[m_rd_b_idx_w], m_ram_rb_bits_w});
+  assign m_ram_wd_flat_w = m_ram_wd_w;
+  assign m_ram_wd_bits_w = m_ram_wd_flat_w[MINION_BITS-2:0];
+
+  // Free-slot priority encoder + Single synchronous write port (strictly downstream of active_evt)
+  always_comb begin
+    // Priority encoder for first free minion slot in MF_WAVE_SPAWN
+    sp_has_free_w = 1'b0;
+    sp_free_idx_w = 4'd0;
+    for (int m = 0; m < MAX_MINIONS; m++) begin
+      if (!sp_has_free_w && !m_active_r[m]) begin
+        sp_has_free_w = 1'b1;
+        sp_free_idx_w = m[3:0];
+      end
+    end
+
+    // Single synchronous write port into Distributed RAM `minions`
+    m_ram_we_w = 1'b0;
+    m_ram_wa_w = 4'd0;
+    m_ram_wd_w = '0;
+    if (phase == PHASE_PLAY && active_evt.valid && active_evt.tgt_kind == TGT_MINION && m_scan_w.active) begin
+      m_ram_we_w = 1'b1;
+      m_ram_wa_w = evt_mi;
+      m_ram_wd_w = m_scan_w;
+      if (m_scan_w.hp > {2'd0, active_evt.raw_dmg}) begin
+        m_ram_wd_w.hp = m_scan_w.hp - {2'd0, active_evt.raw_dmg};
+      end else begin
+        m_ram_wd_w.active = 1'b0;
+        m_ram_wd_w.hp     = 14'd0;
+      end
+    end else if (mf_state == MF_WAVE_SPAWN && (!sp_is_cannon_w || sp_want_cannon_w) && sp_has_free_w) begin
+      m_ram_we_w              = 1'b1;
+      m_ram_wa_w              = sp_free_idx_w;
+      m_ram_wd_w              = '0;
+      m_ram_wd_w.active       = 1'b1;
+      m_ram_wd_w.team         = sp_team_w;
+      m_ram_wd_w.lane         = sp_lane_w;
+      m_ram_wd_w.mtype        = lut_mtype;
+      m_ram_wd_w.x_fp         = px_to_fp((sp_lane_w == LANE_LEFT) ? 12'd160 : 12'd728);
+      m_ram_wd_w.y_fp         = px_to_fp((sp_team_w == TEAM_1P) ? (12'd1352 + {10'd0, spawn_sub_idx[1:0]} * 12'd10)
+                                                                 : (12'd184  - {10'd0, spawn_sub_idx[1:0]} * 12'd10));
+      m_ram_wd_w.facing_dir   = (sp_team_w == TEAM_1P) ? DIR_N : DIR_S;
+      m_ram_wd_w.hp           = lut_mstats.max_hp;
+      m_ram_wd_w.max_hp       = lut_mstats.max_hp;
+      m_ram_wd_w.atk_dmg      = lut_mstats.atk_dmg;
+      m_ram_wd_w.atk_cd       = 12'd0;
+      m_ram_wd_w.waypoint_idx = 3'd0;
+    end else if (mf_state == MF_MINION_LOOP) begin
+      if (m_phase_r == 2'd1) begin
+        m_ram_we_w              = 1'b1;
+        m_ram_wa_w              = loop_idx[3:0];
+        m_ram_wd_w              = m_cur_w;
+        m_ram_wd_w.facing_dir   = m_ndir;
+        m_ram_wd_w.waypoint_idx = m_nwp;
+        if (m_atk_fired)
+          m_ram_wd_w.atk_cd = (m_cur_w.mtype == MINION_MELEE)  ? MELEE_ATK_CD_TICKS  :
+                              (m_cur_w.mtype == MINION_RANGED) ? RANGED_ATK_CD_TICKS : CANNON_ATK_CD_TICKS;
+        else if (m_cur_w.atk_cd > 12'd0)
+          m_ram_wd_w.atk_cd = m_cur_w.atk_cd - 12'd1;
+      end else if (m_phase_r == 2'd2) begin
+        if (!TILE_BLOCKED[phys_map_tile_a]) begin
+          m_ram_we_w      = 1'b1;
+          m_ram_wa_w      = loop_idx[3:0];
+          m_ram_wd_w      = m_cur_w;
+          m_ram_wd_w.x_fp = m_nx_fp;
+          m_ram_wd_w.y_fp = m_ny_fp;
+        end else if (!TILE_BLOCKED[phys_map_tile_b]) begin
+          m_ram_we_w      = 1'b1;
+          m_ram_wa_w      = loop_idx[3:0];
+          m_ram_wd_w      = m_cur_w;
+          m_ram_wd_w.y_fp = m_ny_fp;
+        end
+      end else if (m_phase_r == 2'd3 && !m_defer_valid_r && !TILE_BLOCKED[phys_map_tile_a]) begin
+        m_ram_we_w      = 1'b1;
+        m_ram_wa_w      = loop_idx[3:0];
+        m_ram_wd_w      = m_cur_w;
+        m_ram_wd_w.x_fp = m_nx_fp;
+      end
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (eng_ce_r && m_ram_we_w)
+      minions_ram[m_ram_wa_w] <= m_ram_wd_bits_w;
+  end
+
+  // Single unified sequential distance comparator (shared across Medpacks, Minion AI,
+  // Minion Splash/Vanguard Cleave, and Tower/Nexus backdoor+aggro!)
+  px_t         sc_ox_w, sc_oy_w, sc_mx_w, sc_my_w, sc_dx_w, sc_dy_w, sc_rad_w;
+  team_e       sc_enemy_t_w;
+  logic [1:0]  sc_t0_idx_w, sc_t1_idx_w;
+  logic [6:0]  sc_max7_w, sc_min7_w;
+  logic [7:0]  sc_oct8_w;
+  logic        sc_is_struct_w, sc_cand_valid_w, sc_hit_atk_w, sc_hit_dr_w;
+  target_kind_e sc_cand_kind_w;
+
+  // Single sequential Yang AA auto-aim comb helper (used inside MF_YANG_FSM loop_idx 0..6!)
+  logic        ya_cand_valid_w, ya_in_rng_w;
+  px_t         ya_cand_x_w, ya_cand_y_w;
+
+  always_comb begin
+    sc_is_struct_w  = (mf_state == MF_TOWER_LOOP);
+    sc_enemy_t_w    = sc_is_struct_w ? ((struct_in_w.team == TEAM_1P) ? TEAM_2P : TEAM_1P)
+                                     : ((m_cur_w.team == TEAM_1P) ? TEAM_2P : TEAM_1P);
+    sc_t0_idx_w     = (sc_enemy_t_w == TEAM_1P) ? 2'd0 : 2'd2;
+    sc_t1_idx_w     = (sc_enemy_t_w == TEAM_1P) ? 2'd1 : 2'd3;
+
+    sc_ox_w         = m_cx_px_w;
+    sc_oy_w         = m_cy_px_w;
+    sc_mx_w         = fp_to_px(m_scan_w.x_fp);
+    sc_my_w         = fp_to_px(m_scan_w.y_fp);
+    sc_rad_w        = MINION_AGGRO_RADIUS_PX;
+    sc_cand_valid_w = 1'b0;
+    sc_cand_kind_w  = TGT_NONE;
+
+    if (mf_state == MF_TIMERS_REGEN) begin
+      sc_ox_w         = MEDPACK_X[loop_idx[1]];
+      sc_oy_w         = MEDPACK_Y[loop_idx[1]];
+      sc_mx_w         = fp_to_px(heroes[loop_idx[0]].x_fp);
+      sc_my_w         = fp_to_px(heroes[loop_idx[0]].y_fp);
+      sc_rad_w        = MEDPACK_PICKUP_PX;
+      sc_cand_valid_w = medpacks[loop_idx[1]].active && heroes[loop_idx[0]].alive;
+    end else if (mf_state == MF_MINION_SPLASH) begin
+      sc_ox_w         = (loop_idx < 5'd16) ? fp_to_px(heroes[0].x_fp) : fp_to_px(vanguard.x_fp);
+      sc_oy_w         = (loop_idx < 5'd16) ? fp_to_px(heroes[0].y_fp) : fp_to_px(vanguard.y_fp);
+      sc_mx_w         = fp_to_px(m_cur_w.x_fp);
+      sc_my_w         = fp_to_px(m_cur_w.y_fp);
+      sc_rad_w        = VANGUARD_CLEAVE_PX;
+      sc_cand_valid_w = m_cur_w.active;
+    end else if (sc_is_struct_w) begin
+      sc_ox_w         = loop_idx[2] ? (loop_idx[0] ? NEXUS_2P_X : NEXUS_1P_X) : TOWER_X[loop_idx[1:0]];
+      sc_oy_w         = loop_idx[2] ? (loop_idx[0] ? NEXUS_2P_Y : NEXUS_1P_Y) : TOWER_Y[loop_idx[1:0]];
+      sc_rad_w        = loop_idx[2] ? NEXUS_RANGE_PX : TOWER_RANGE_PX;
+      if (scan_idx_r < 5'd16) begin
+        sc_mx_w         = fp_to_px(m_scan_w.x_fp);
+        sc_my_w         = fp_to_px(m_scan_w.y_fp);
+        sc_cand_valid_w = m_scan_w.active && (m_scan_w.team == sc_enemy_t_w);
+        sc_cand_kind_w  = TGT_MINION;
+      end else begin
+        sc_mx_w         = fp_to_px(vanguard.x_fp);
+        sc_my_w         = fp_to_px(vanguard.y_fp);
+        sc_cand_valid_w = vanguard.active && (vanguard.team == sc_enemy_t_w);
+        sc_cand_kind_w  = TGT_VANGUARD;
+      end
+    end else if (mf_state == MF_MINION_LOOP) begin
+      if (scan_idx_r == 5'd0) begin
+        sc_ox_w         = fp_to_px(vanguard.x_fp);
+        sc_oy_w         = fp_to_px(vanguard.y_fp);
+        sc_mx_w         = m_cx_px_w;
+        sc_my_w         = m_cy_px_w;
+        sc_rad_w        = VANGUARD_AGGRO_PX;
+        sc_cand_valid_w = vanguard.active && m_cur_w.active && (m_cur_w.team != vanguard.team);
+      end else if (scan_idx_r == 5'd1) begin
+        sc_ox_w         = fp_to_px(heroes[1].x_fp);
+        sc_oy_w         = fp_to_px(heroes[1].y_fp);
+        sc_mx_w         = m_cx_px_w;
+        sc_my_w         = m_cy_px_w;
+        sc_rad_w        = YANG_AA_RANGE_PX;
+        sc_cand_valid_w = heroes[1].alive && m_cur_w.active && (m_cur_w.team == TEAM_1P);
+      end else if (scan_idx_r <= 5'd17) begin
+        sc_mx_w         = fp_to_px(m_scan_w.x_fp);
+        sc_my_w         = fp_to_px(m_scan_w.y_fp);
+        sc_rad_w        = MINION_AGGRO_RADIUS_PX;
+        sc_cand_valid_w = m_scan_w.active && (m_scan_w.team == sc_enemy_t_w);
+        sc_cand_kind_w  = TGT_MINION;
+      end else if (scan_idx_r == 5'd18) begin
+        sc_mx_w         = fp_to_px(vanguard.x_fp);
+        sc_my_w         = fp_to_px(vanguard.y_fp);
+        sc_cand_valid_w = vanguard.active && (vanguard.team == sc_enemy_t_w);
+        sc_cand_kind_w  = TGT_VANGUARD;
+      end else if (scan_idx_r == 5'd19) begin
+        sc_mx_w         = TOWER_X[sc_t0_idx_w];
+        sc_my_w         = TOWER_Y[sc_t0_idx_w];
+        sc_cand_valid_w = towers[sc_t0_idx_w].alive;
+        sc_cand_kind_w  = TGT_TOWER;
+      end else if (scan_idx_r == 5'd20) begin
+        sc_mx_w         = TOWER_X[sc_t1_idx_w];
+        sc_my_w         = TOWER_Y[sc_t1_idx_w];
+        sc_cand_valid_w = towers[sc_t1_idx_w].alive;
+        sc_cand_kind_w  = TGT_TOWER;
+      end else if (scan_idx_r == 5'd21) begin
+        sc_mx_w         = fp_to_px(heroes[sc_enemy_t_w].x_fp);
+        sc_my_w         = fp_to_px(heroes[sc_enemy_t_w].y_fp);
+        sc_cand_valid_w = heroes[sc_enemy_t_w].alive && hero_visible_to_enemy[sc_enemy_t_w];
+        sc_cand_kind_w  = (sc_enemy_t_w == TEAM_1P) ? TGT_HERO_1P : TGT_HERO_2P;
+      end else if (scan_idx_r == 5'd22) begin
+        sc_mx_w         = (sc_enemy_t_w == TEAM_1P) ? NEXUS_1P_X : NEXUS_2P_X;
+        sc_my_w         = (sc_enemy_t_w == TEAM_1P) ? NEXUS_1P_Y : NEXUS_2P_Y;
+        sc_cand_valid_w = nexus[sc_enemy_t_w].alive;
+        sc_cand_kind_w  = TGT_NEXUS;
+      end else begin
+        sc_mx_w         = m_wp_x_w;
+        sc_my_w         = m_wp_y_w;
+        sc_rad_w        = 12'd16;
+        sc_cand_valid_w = (m_cur_w.waypoint_idx < 3'd7);
+      end
+    end
+
+    sc_dx_w      = (sc_ox_w >= sc_mx_w) ? (sc_ox_w - sc_mx_w) : (sc_mx_w - sc_ox_w);
+    sc_dy_w      = (sc_oy_w >= sc_my_w) ? (sc_oy_w - sc_my_w) : (sc_my_w - sc_oy_w);
+    sc_max_d_w   = (sc_dx_w >= sc_dy_w) ? sc_dx_w : sc_dy_w;
+    sc_max7_w    = (sc_dx_w[6:0] >= sc_dy_w[6:0]) ? sc_dx_w[6:0] : sc_dy_w[6:0];
+    sc_min7_w    = (sc_dx_w[6:0] >= sc_dy_w[6:0]) ? sc_dy_w[6:0] : sc_dx_w[6:0];
+    sc_oct8_w    = {1'b0, sc_max7_w} + {3'b0, sc_min7_w[6:2]} + {4'b0, sc_min7_w[6:3]};
+    sc_hit_dr_w  = sc_is_struct_w && sc_cand_valid_w &&
+                   (sc_dx_w <= NO_MINION_RADIUS_PX) && (sc_dy_w <= NO_MINION_RADIUS_PX);
+    sc_hit_atk_w = sc_cand_valid_w && (sc_dx_w <= sc_rad_w) && (sc_dy_w <= sc_rad_w) &&
+                   (!sc_is_struct_w || (sc_oct8_w <= sc_rad_w[7:0]));
+
+    // Yang AA target priority mux: 0=Hero0, 1=Vanguard, 2=Boss, 3=Minion(latched), 4=T0, 5=T1, 6=N0
+    ya_cand_valid_w = 1'b0;
+    ya_cand_x_w     = heroes[1].aim_world_x;
+    ya_cand_y_w     = heroes[1].aim_world_y;
+    case (loop_idx)
+      5'd0: begin ya_cand_valid_w = heroes[0].alive && hero_visible_to_enemy[0]; ya_cand_x_w = fp_to_px(heroes[0].x_fp); ya_cand_y_w = fp_to_px(heroes[0].y_fp); end
+      5'd1: begin ya_cand_valid_w = vanguard.active && (vanguard.team == TEAM_1P); ya_cand_x_w = fp_to_px(vanguard.x_fp); ya_cand_y_w = fp_to_px(vanguard.y_fp); end
+      5'd2: begin ya_cand_valid_w = boss.alive; ya_cand_x_w = fp_to_px(boss.x_fp); ya_cand_y_w = fp_to_px(boss.y_fp); end
+      5'd4: begin ya_cand_valid_w = towers[0].alive; ya_cand_x_w = TOWER_X[0]; ya_cand_y_w = TOWER_Y[0]; end
+      5'd5: begin ya_cand_valid_w = towers[1].alive; ya_cand_x_w = TOWER_X[1]; ya_cand_y_w = TOWER_Y[1]; end
+      5'd6: begin ya_cand_valid_w = nexus[0].alive;  ya_cand_x_w = NEXUS_1P_X; ya_cand_y_w = NEXUS_1P_Y; end
+      default: ;
+    endcase
+    ya_in_rng_w = heroes[1].alive && ya_cand_valid_w &&
+                  in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp),
+                           ya_cand_x_w, ya_cand_y_w, YANG_AA_RANGE_PX);
   end
 
   // ==========================================================================
@@ -1001,14 +1382,28 @@ module game_engine (
   // 6b. Main Sequential Authoritative Update FSM (12.5 MHz eng_ce_r domain)
   // ==========================================================================
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n || start_match_btn) begin
+    if (!rst_n) begin
       p1_in_eng          <= '0;
       p2_in_eng          <= '0;
       p1_in_eng.cursor_x <= 10'd320;
       p1_in_eng.cursor_y <= 9'd240;
       p2_in_eng.cursor_x <= 10'd320;
       p2_in_eng.cursor_y <= 9'd240;
-      phase              <= PHASE_PLAY;
+      phase              <= ENABLE_INTRO ? PHASE_WAIT : PHASE_PLAY;
+      in_cover_r         <= ENABLE_INTRO ? 1'b1 : 1'b0;
+      cover_btn_prev_r   <= 1'b0;
+      intro_tick_r       <= 12'd0;
+      p1_skip_r          <= 1'b0;
+      p2_skip_r          <= 1'b0;
+      p1_tut_done_r      <= 1'b0;
+      p2_tut_done_r      <= 1'b0;
+      p1_tut_page_r      <= 3'd0;
+      p2_tut_page_r      <= 3'd0;
+      spawn_flash_cnt_r  <= 7'd0;
+      p1_ml_prev_r       <= 1'b0;
+      p2_ml_prev_r       <= 1'b0;
+      p1_aa_prev_r       <= 1'b0;
+      p2_aa_prev_r       <= 1'b0;
       frame_seq          <= 8'd0;
       subsec_cnt         <= 6'd0;
       game_sec           <= 12'd0;
@@ -1045,7 +1440,19 @@ module game_engine (
       yang_jump_blink_r      <= 1'b0;
       yang_jump_dir_r        <= 5'd0;
       proj_sub_r             <= 5'd0;
-      m_bram_sub_r           <= 2'd0;
+      m_phase_r              <= 2'd0;
+      scan_idx_r             <= 5'd0;
+      scan_hit_atk_r         <= 1'b0;
+      scan_hit_dr_r          <= 1'b0;
+      scan_hit_kind_r        <= TGT_NONE;
+      scan_wp_arr_r          <= 1'b0;
+      t_vang_in_rng_r        <= 1'b0;
+      bv_mask_r              <= 7'd0;
+      m_defer_valid_r        <= 1'b0;
+      m_melee_defer_r        <= '0;
+      scan_hit_idx_r         <= 5'd0;
+      scan_hit_x_r           <= 12'd0;
+      scan_hit_y_r           <= 12'd0;
       vang_m_found_r         <= 1'b0;
       vang_m_idx_r           <= 5'd0;
       vang_m_x_r             <= 12'd0;
@@ -1053,14 +1460,19 @@ module game_engine (
       yang_m_found_r         <= 1'b0;
       yang_m_x_r             <= 12'd0;
       yang_m_y_r             <= 12'd0;
-      p1_tile_xy             <= T_BASE;
-      p1_tile_xonly          <= T_BASE;
-      p1_tile_yonly          <= T_BASE;
-      p1_tile_mid            <= T_BASE;
-      p2_tile_xy             <= T_BASE;
-      p2_tile_xonly          <= T_BASE;
-      p2_tile_yonly          <= T_BASE;
-      p2_tile_mid            <= T_BASE;
+      yang_auto_valid_r      <= 1'b0;
+      yang_aa_tx_r           <= 12'd0;
+      yang_aa_ty_r           <= 12'd0;
+      phys_tile_xy_r         <= T_BASE;
+      phys_tile_xonly_r      <= T_BASE;
+      phys_tile_yonly_r      <= T_BASE;
+      phys_tile_mid_r        <= T_BASE;
+      obs_blk_xy_r           <= 1'b0;
+      obs_blk_xonly_r        <= 1'b0;
+      obs_blk_yonly_r        <= 1'b0;
+      obs_blk_mid_r          <= 1'b0;
+      p1_in_fnt_r            <= 1'b1;
+      p2_in_fnt_r            <= 1'b1;
       state_pkt          <= '0;
       sfx_attack_pulse   <= 1'b0;
       sfx_skill_pulse    <= 1'b0;
@@ -1097,9 +1509,9 @@ module game_engine (
       towers[2] <= '{alive: 1'b1, team: TEAM_2P, lane: LANE_LEFT,  hp: TOWER_MAX_HP, atk_cd: 12'd0, ramp_stack: 2'd0, ramp_reset_timer: 12'd0, aggro_hero: 1'b0, no_minion_dr: 1'b1};
       towers[3] <= '{alive: 1'b1, team: TEAM_2P, lane: LANE_RIGHT, hp: TOWER_MAX_HP, atk_cd: 12'd0, ramp_stack: 2'd0, ramp_reset_timer: 12'd0, aggro_hero: 1'b0, no_minion_dr: 1'b1};
 
-      // Initialize Minions
+      // Initialize Minion active bitmap & knock timers (keep `minions[]` out of reset for RAM32M!)
+      m_active_r <= '0;
       for (int m = 0; m < MAX_MINIONS; m++) begin
-        minions[m]       <= '0;
         m_knock_timer[m] <= 3'd0;
       end
 
@@ -1149,11 +1561,11 @@ module game_engine (
 
         // Bush stealth reveal rule: damaging enemy hero OR enemy minion exposes attacker in bush
         if (active_evt.src == DMG_SRC_HERO_1P && heroes[0].bush_id != 3'd0 &&
-            (active_evt.tgt_kind == TGT_HERO_2P || (active_evt.tgt_kind == TGT_MINION && minions[evt_mi].team == TEAM_2P))) begin
+            (active_evt.tgt_kind == TGT_HERO_2P || (active_evt.tgt_kind == TGT_MINION && m_scan_w.team == TEAM_2P))) begin
           bush_exposed[0] <= 1'b1;
         end
         if (active_evt.src == DMG_SRC_HERO_2P && heroes[1].bush_id != 3'd0 &&
-            (active_evt.tgt_kind == TGT_HERO_1P || (active_evt.tgt_kind == TGT_MINION && minions[evt_mi].team == TEAM_1P))) begin
+            (active_evt.tgt_kind == TGT_HERO_1P || (active_evt.tgt_kind == TGT_MINION && m_scan_w.team == TEAM_1P))) begin
           bush_exposed[1] <= 1'b1;
         end
 
@@ -1178,11 +1590,16 @@ module game_engine (
               if (arb_eff_dmg > 12'd0 &&
                   ((active_evt.src == DMG_SRC_HERO_1P && evt_hi == 1'b1) ||
                    (active_evt.src == DMG_SRC_HERO_2P && evt_hi == 1'b0))) begin
-                for (int t = 0; t < NUM_TOWERS; t++) begin
-                  if (towers[t].alive && towers[t].team == (evt_hi ? TEAM_2P : TEAM_1P) &&
-                      in_circle(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp), TOWER_X[t], TOWER_Y[t], TOWER_RANGE_PX)) begin
-                    towers[t].aggro_hero <= 1'b1;
-                  end
+                // Check only the 2 towers belonging to the attacked hero's team!
+                if (towers[evt_hi ? 2 : 0].alive &&
+                    in_circle(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
+                              TOWER_X[evt_hi ? 2 : 0], TOWER_Y[evt_hi ? 2 : 0], TOWER_RANGE_PX)) begin
+                  towers[evt_hi ? 2 : 0].aggro_hero <= 1'b1;
+                end
+                if (towers[evt_hi ? 3 : 1].alive &&
+                    in_circle(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
+                              TOWER_X[evt_hi ? 3 : 1], TOWER_Y[evt_hi ? 3 : 1], TOWER_RANGE_PX)) begin
+                  towers[evt_hi ? 3 : 1].aggro_hero <= 1'b1;
                 end
                 if (nexus[evt_hi].alive &&
                     in_circle(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
@@ -1216,15 +1633,14 @@ module game_engine (
           end
 
           TGT_MINION: begin
-            if (minions[evt_mi].active) begin
-              if (minions[evt_mi].hp > {2'd0, active_evt.raw_dmg}) begin
-                minions[evt_mi].hp <= minions[evt_mi].hp - {2'd0, active_evt.raw_dmg};
+            if (m_scan_w.active) begin
+              if (m_scan_w.hp > {2'd0, active_evt.raw_dmg}) begin
+                // Data written via Distributed RAM single write port above
                 if (active_evt.apply_stun)
                   m_knock_timer[evt_mi] <= 3'd6; // ~0.75s knock-up / stun!
               end else begin
-                minions[evt_mi].active <= 1'b0;
-                minions[evt_mi].hp     <= 14'd0;
-                m_knock_timer[evt_mi]  <= 3'd0;
+                m_active_r[evt_mi]    <= 1'b0;
+                m_knock_timer[evt_mi] <= 3'd0;
 
                 if ((evt_is_lh || evt_in_xp) && heroes[evt_opp_h].level < MAX_LEVEL) begin
                   if (evt_min_hst.exp_to_next > 12'd0 && evt_min_new_exp >= {1'b0, evt_min_hst.exp_to_next}) begin
@@ -1327,237 +1743,391 @@ module game_engine (
           if (tick_pending_r) begin
             frame_seq <= frame_seq + 8'd1;
             loop_idx  <= 5'd0;
-            if (phase == PHASE_PLAY)
+            if (phase == PHASE_PLAY) begin
               mf_state <= MF_TIMERS_REGEN;
-            else
+            end else begin
+              if (phase == PHASE_WAIT) begin
+                logic p1_ml_rise, p2_ml_rise, p1_aa_rise, p2_aa_rise, cover_btn_rise;
+                logic p1_in_comic, p2_in_comic;
+                logic p1_done_nxt, p2_done_nxt;
+                p1_ml_rise     = p1_in.mouse_l    && !p1_ml_prev_r;
+                p2_ml_rise     = p2_in.mouse_l    && !p2_ml_prev_r;
+                p1_aa_rise     = p1_in.trigger_aa && !p1_aa_prev_r;
+                p2_aa_rise     = p2_in.trigger_aa && !p2_aa_prev_r;
+                cover_btn_rise = cover_start_btn  && !cover_btn_prev_r;
+                p1_ml_prev_r     <= p1_in.mouse_l;
+                p2_ml_prev_r     <= p2_in.mouse_l;
+                p1_aa_prev_r     <= p1_in.trigger_aa;
+                p2_aa_prev_r     <= p2_in.trigger_aa;
+                cover_btn_prev_r <= cover_start_btn;
+
+                if (in_cover_r) begin
+                  intro_tick_r <= intro_tick_r + 12'd1;
+                  if (start_match_btn) begin
+                    in_cover_r           <= 1'b0;
+                    spawn_flash_cnt_r    <= 7'd1;
+                    heroes[0].x_fp       <= px_to_fp(HERO_1P_SPAWN_X);
+                    heroes[0].y_fp       <= px_to_fp(HERO_1P_SPAWN_Y);
+                    heroes[0].facing_dir <= DIR_N;
+                    heroes[0].hp         <= 14'd3400;
+                    heroes[1].x_fp       <= px_to_fp(HERO_2P_SPAWN_X);
+                    heroes[1].y_fp       <= px_to_fp(HERO_2P_SPAWN_Y);
+                    heroes[1].facing_dir <= DIR_S;
+                    heroes[1].hp         <= 14'd2700;
+                  end else if (cover_btn_rise) begin
+                    in_cover_r    <= 1'b0;
+                    intro_tick_r  <= 12'd0;
+                    p1_skip_r     <= 1'b0;
+                    p2_skip_r     <= 1'b0;
+                    p1_tut_done_r <= 1'b0;
+                    p2_tut_done_r <= 1'b0;
+                    p1_tut_page_r <= 3'd0;
+                    p2_tut_page_r <= 3'd0;
+                  end
+                end else if (spawn_flash_cnt_r == 7'd0) begin
+                  if (intro_tick_r < 12'd960)
+                    intro_tick_r <= intro_tick_r + 12'd1;
+
+                  p1_in_comic = !p1_skip_r && (intro_tick_r < 12'd960);
+                  p2_in_comic = !p2_skip_r && (intro_tick_r < 12'd960);
+                  p1_done_nxt = p1_tut_done_r;
+                  p2_done_nxt = p2_tut_done_r;
+
+                  // 1P independent comic skip / tutorial navigation
+                  if (p1_in_comic) begin
+                    if ((p1_ml_rise && p1_in.cursor_x >= 10'd500 && p1_in.cursor_x <= 10'd624 &&
+                         p1_in.cursor_y >= 9'd432 && p1_in.cursor_y <= 9'd468) || p1_aa_rise) begin
+                      p1_skip_r     <= 1'b1;
+                      p1_tut_page_r <= 3'd0;
+                    end
+                  end else if (!p1_tut_done_r) begin
+                    if ((p1_ml_rise && p1_in.cursor_x >= 10'd468 && p1_in.cursor_x <= 10'd624 &&
+                         p1_in.cursor_y >= 9'd432 && p1_in.cursor_y <= 9'd468) || p1_aa_rise) begin
+                      if (p1_tut_page_r < 3'd3)
+                        p1_tut_page_r <= p1_tut_page_r + 3'd1;
+                      else begin
+                        p1_tut_done_r <= 1'b1;
+                        p1_done_nxt   = 1'b1;
+                      end
+                    end else if (p1_tut_page_r > 3'd0 && p1_ml_rise &&
+                                 p1_in.cursor_x >= 10'd28 && p1_in.cursor_x <= 10'd148 &&
+                                 p1_in.cursor_y >= 9'd432 && p1_in.cursor_y <= 9'd468) begin
+                      p1_tut_page_r <= p1_tut_page_r - 3'd1;
+                    end
+                  end
+
+                  // 2P independent comic skip / tutorial navigation
+                  if (p2_in_comic) begin
+                    if ((p2_ml_rise && p2_in.cursor_x >= 10'd500 && p2_in.cursor_x <= 10'd624 &&
+                         p2_in.cursor_y >= 9'd432 && p2_in.cursor_y <= 9'd468) || p2_aa_rise) begin
+                      p2_skip_r     <= 1'b1;
+                      p2_tut_page_r <= 3'd0;
+                    end
+                  end else if (!p2_tut_done_r) begin
+                    if ((p2_ml_rise && p2_in.cursor_x >= 10'd468 && p2_in.cursor_x <= 10'd624 &&
+                         p2_in.cursor_y >= 9'd432 && p2_in.cursor_y <= 9'd468) || p2_aa_rise) begin
+                      if (p2_tut_page_r < 3'd3)
+                        p2_tut_page_r <= p2_tut_page_r + 3'd1;
+                      else begin
+                        p2_tut_done_r <= 1'b1;
+                        p2_done_nxt   = 1'b1;
+                      end
+                    end else if (p2_tut_page_r > 3'd0 && p2_ml_rise &&
+                                 p2_in.cursor_x >= 10'd28 && p2_in.cursor_x <= 10'd148 &&
+                                 p2_in.cursor_y >= 9'd432 && p2_in.cursor_y <= 9'd468) begin
+                      p2_tut_page_r <= p2_tut_page_r - 3'd1;
+                    end
+                  end
+
+                  if ((p1_done_nxt && p2_done_nxt) || start_match_btn) begin
+                    spawn_flash_cnt_r    <= 7'd1;
+                    heroes[0].x_fp       <= px_to_fp(HERO_1P_SPAWN_X);
+                    heroes[0].y_fp       <= px_to_fp(HERO_1P_SPAWN_Y);
+                    heroes[0].facing_dir <= DIR_N;
+                    heroes[0].hp         <= 14'd3400;
+                    heroes[1].x_fp       <= px_to_fp(HERO_2P_SPAWN_X);
+                    heroes[1].y_fp       <= px_to_fp(HERO_2P_SPAWN_Y);
+                    heroes[1].facing_dir <= DIR_S;
+                    heroes[1].hp         <= 14'd2700;
+                  end
+                end else begin
+                  if (spawn_flash_cnt_r >= 7'd78) begin
+                    phase             <= PHASE_PLAY;
+                    spawn_flash_cnt_r <= 7'd0;
+                    game_sec          <= 12'd0;
+                    subsec_cnt        <= 6'd0;
+                    wave_timer        <= WAVE_FIRST_SPAWN_TICKS;
+                  end else begin
+                    spawn_flash_cnt_r <= spawn_flash_cnt_r + 7'd1;
+                  end
+                end
+              end
               mf_state <= MF_PACK_OUT;
+            end
           end
         end
 
         // --------------------------------------------------------------------
         // Step 1: Global clock, cooldown decrements, passive regen, respawns, medpacks
+        //         (loop_idx 0..3: timers on 0, 1 medpack/hero check per cycle via shared sc_*)
         // --------------------------------------------------------------------
         MF_TIMERS_REGEN: begin
-          if (sec_pulse_w) begin
-            subsec_cnt <= 6'd0;
-            game_sec   <= game_sec + 12'd1;
-            if (sec_in_min == 6'd59) begin
-              sec_in_min <= 6'd0;
-              if (game_min < 5'd30) game_min <= game_min + 5'd1;
-            end else begin
-              sec_in_min <= sec_in_min + 6'd1;
-            end
-          end else begin
-            subsec_cnt <= subsec_cnt + 6'd1;
-          end
-
-          nexus[0].alive_towers <= {1'b0, towers[0].alive} + {1'b0, towers[1].alive};
-          nexus[1].alive_towers <= {1'b0, towers[2].alive} + {1'b0, towers[3].alive};
-
-          if (wave_timer <= 14'd1) begin
-            wave_timer         <= WAVE_INTERVAL_TICKS;
-            wave_num           <= wave_num + 8'd1;
-            spawn_wave_pending <= 1'b1;
-            spawn_sub_idx      <= 4'd0;
-          end else begin
-            wave_timer <= wave_timer - 14'd1;
-          end
-
-          for (int h = 0; h < NUM_HEROES; h++) begin
-            if (heroes[h].level < MAX_LEVEL && hst_arr[h].exp_to_next > 12'd0 &&
-                heroes[h].exp >= hst_arr[h].exp_to_next) begin
-              heroes[h].level <= heroes[h].level + 4'd1;
-              heroes[h].exp   <= heroes[h].exp - hst_arr[h].exp_to_next;
-              if (heroes[h].alive)
-                heroes[h].hp  <= heroes[h].hp + ((h == 0) ? 14'd420 : 14'd310);
-            end
-
-            heroes[h].aim_world_x <= screen_to_world_x(fp_to_px(heroes[h].x_fp), (h == 0) ? p1_in_eng.cursor_x : p2_in_eng.cursor_x);
-            heroes[h].aim_world_y <= screen_to_world_y(fp_to_px(heroes[h].y_fp), (h == 0) ? p1_in_eng.cursor_y : p2_in_eng.cursor_y);
-
-            if (heroes[h].aa_cd  > 12'd0) heroes[h].aa_cd  <= heroes[h].aa_cd  - 12'd1;
-            if (heroes[h].lmb_cd > 12'd0) heroes[h].lmb_cd <= heroes[h].lmb_cd - 12'd1;
-            if (heroes[h].rmb_cd > 12'd0) heroes[h].rmb_cd <= heroes[h].rmb_cd - 12'd1;
-            if (heroes[h].mmb_cd > 12'd0) heroes[h].mmb_cd <= heroes[h].mmb_cd - 12'd1;
-            if (anim_hold_timer[h] > 5'd0) anim_hold_timer[h] <= anim_hold_timer[h] - 5'd1;
-            if (last_tgt_ttl[h] > 9'd0) begin
-              last_tgt_ttl[h] <= last_tgt_ttl[h] - 9'd1;
-              if (last_tgt_ttl[h] == 9'd1) last_tgt_kind[h] <= TGT_NONE;
-            end
-
-            if (heroes[h].stun_timer    > 12'd0) heroes[h].stun_timer    <= heroes[h].stun_timer    - 12'd1;
-            if (heroes[h].slow_timer    > 12'd0) heroes[h].slow_timer    <= heroes[h].slow_timer    - 12'd1;
-            if (heroes[h].blind_timer   > 12'd0) heroes[h].blind_timer   <= heroes[h].blind_timer   - 12'd1;
-            if (heroes[h].fragile_timer > 12'd0) heroes[h].fragile_timer <= heroes[h].fragile_timer - 12'd1;
-            if (heroes[h].haste_timer   > 12'd0) heroes[h].haste_timer   <= heroes[h].haste_timer   - 12'd1;
-            if (heroes[h].burn_timer    > 12'd0) heroes[h].burn_timer    <= heroes[h].burn_timer    - 12'd1;
-            if (heroes[h].reveal_timer  > 12'd0) heroes[h].reveal_timer  <= heroes[h].reveal_timer  - 12'd1;
-            if (heroes[h].ooc_timer     < 12'd600) heroes[h].ooc_timer   <= heroes[h].ooc_timer     + 12'd1;
-
-            if (heroes[h].shield_timer > 12'd0) begin
-              heroes[h].shield_timer <= heroes[h].shield_timer - 12'd1;
-              if (heroes[h].shield_timer == 12'd1) heroes[h].shield <= 12'd0;
-            end
-
-            if (heroes[h].reload_timer > 12'd0) begin
-              heroes[h].reload_timer <= heroes[h].reload_timer - 12'd1;
-              if (heroes[h].reload_timer == 12'd1) heroes[h].ammo <= YANG_MAG_SIZE;
-            end
-
-            if (!heroes[h].alive) begin
-              if (heroes[h].respawn_timer <= 12'd1) begin
-                heroes[h].alive         <= 1'b1;
-                heroes[h].hp            <= hst_arr[h].max_hp;
-                heroes[h].shield        <= 12'd0;
-                heroes[h].x_fp          <= px_to_fp((h == 0) ? HERO_1P_SPAWN_X : HERO_2P_SPAWN_X);
-                heroes[h].y_fp          <= px_to_fp((h == 0) ? HERO_1P_SPAWN_Y : HERO_2P_SPAWN_Y);
-                heroes[h].ammo          <= YANG_MAG_SIZE;
-                heroes[h].anim_state    <= ANIM_IDLE;
-                heroes[h].respawn_timer <= 12'd0;
+          if (loop_idx == 5'd0) begin
+            if (sec_pulse_w) begin
+              subsec_cnt <= 6'd0;
+              game_sec   <= game_sec + 12'd1;
+              if (sec_in_min == 6'd59) begin
+                sec_in_min <= 6'd0;
+                if (game_min < 5'd30) game_min <= game_min + 5'd1;
               end else begin
-                heroes[h].respawn_timer <= heroes[h].respawn_timer - 12'd1;
-              end
-            end else if (sec_pulse_w) begin
-              if (heroes[h].hp + reg_add_arr[h] >= hst_arr[h].max_hp)
-                heroes[h].hp <= hst_arr[h].max_hp;
-              else
-                heroes[h].hp <= heroes[h].hp + reg_add_arr[h];
-            end
-          end
-
-          if (!boss.alive) begin
-            if (boss.respawn_timer <= 14'd1) begin
-              boss.alive         <= 1'b1;
-              boss.x_fp          <= px_to_fp(BOSS_SPAWN_X);
-              boss.y_fp          <= px_to_fp(BOSS_SPAWN_Y);
-              boss.hp            <= lut_boss_max_hp;
-              boss.max_hp        <= lut_boss_max_hp;
-              boss.hit_cnt       <= 2'd0;
-              boss.atk_cd        <= 12'd0;
-              boss.ooc_timer     <= 12'd0;
-              boss.respawn_timer <= 14'd0;
-            end else begin
-              boss.respawn_timer <= boss.respawn_timer - 14'd1;
-            end
-          end else begin
-            if (boss.atk_cd > 12'd0) boss.atk_cd <= boss.atk_cd - 12'd1;
-            if (boss.ooc_timer < 12'd600) boss.ooc_timer <= boss.ooc_timer + 12'd1;
-            if (sec_pulse_w && boss.ooc_timer >= BOSS_OOC_TICKS) begin
-              boss.hp <= (boss.hp + BOSS_OOC_REGEN_PS >= boss.max_hp) ? boss.max_hp : (boss.hp + BOSS_OOC_REGEN_PS);
-            end
-          end
-
-          if (vanguard.active && vanguard.atk_cd > 12'd0)
-            vanguard.atk_cd <= vanguard.atk_cd - 12'd1;
-
-          for (int mp = 0; mp < NUM_MEDPACKS; mp++) begin
-            if (!medpacks[mp].active) begin
-              if (medpacks[mp].respawn_timer <= 14'd1) begin
-                medpacks[mp].active        <= 1'b1;
-                medpacks[mp].respawn_timer <= 14'd0;
-              end else begin
-                medpacks[mp].respawn_timer <= medpacks[mp].respawn_timer - 14'd1;
+                sec_in_min <= sec_in_min + 6'd1;
               end
             end else begin
-              for (int h = 0; h < NUM_HEROES; h++) begin
-                if (heroes[h].alive &&
-                    in_range(fp_to_px(heroes[h].x_fp), fp_to_px(heroes[h].y_fp), MEDPACK_X[mp], MEDPACK_Y[mp], MEDPACK_PICKUP_PX)) begin
-                  medpacks[mp].active        <= 1'b0;
-                  medpacks[mp].respawn_timer <= MEDPACK_RESPAWN_TICKS;
-                  heroes[h].hp               <= (heroes[h].hp + hst_arr[h].medpack_heal >= hst_arr[h].max_hp) ? hst_arr[h].max_hp : (heroes[h].hp + hst_arr[h].medpack_heal);
-                  heroes[h].haste_timer      <= MEDPACK_HASTE_TICKS;
-                  heroes[h].haste_pct        <= MEDPACK_HASTE_PCT[5:0];
-                  heroes[h].haste_is_rmb     <= 1'b0;
+              subsec_cnt <= subsec_cnt + 6'd1;
+            end
+
+            nexus[0].alive_towers <= {1'b0, towers[0].alive} + {1'b0, towers[1].alive};
+            nexus[1].alive_towers <= {1'b0, towers[2].alive} + {1'b0, towers[3].alive};
+
+            if (wave_timer <= 14'd1) begin
+              wave_timer         <= WAVE_INTERVAL_TICKS;
+              wave_num           <= wave_num + 8'd1;
+              spawn_wave_pending <= 1'b1;
+              spawn_sub_idx      <= 4'd0;
+            end else begin
+              wave_timer <= wave_timer - 14'd1;
+            end
+
+            for (int h = 0; h < NUM_HEROES; h++) begin
+              if (heroes[h].level < MAX_LEVEL && hst_arr[h].exp_to_next > 12'd0 &&
+                  heroes[h].exp >= hst_arr[h].exp_to_next) begin
+                heroes[h].level <= heroes[h].level + 4'd1;
+                heroes[h].exp   <= heroes[h].exp - hst_arr[h].exp_to_next;
+                if (heroes[h].alive)
+                  heroes[h].hp  <= heroes[h].hp + ((h == 0) ? 14'd420 : 14'd310);
+              end
+
+              heroes[h].aim_world_x <= (h == 0) ? screen_to_world_x(fp_to_px(heroes[0].x_fp), p1_in_eng.cursor_x)
+                                                : screen_to_world_x_p2(fp_to_px(heroes[1].x_fp), p2_in_eng.cursor_x);
+              heroes[h].aim_world_y <= (h == 0) ? screen_to_world_y(fp_to_px(heroes[0].y_fp), p1_in_eng.cursor_y)
+                                                : screen_to_world_y_p2(fp_to_px(heroes[1].y_fp), p2_in_eng.cursor_y);
+
+              if (heroes[h].aa_cd  > 12'd0) heroes[h].aa_cd  <= heroes[h].aa_cd  - 12'd1;
+              if (heroes[h].lmb_cd > 12'd0) heroes[h].lmb_cd <= heroes[h].lmb_cd - 12'd1;
+              if (heroes[h].rmb_cd > 12'd0) heroes[h].rmb_cd <= heroes[h].rmb_cd - 12'd1;
+              if (heroes[h].mmb_cd > 12'd0) heroes[h].mmb_cd <= heroes[h].mmb_cd - 12'd1;
+              if (anim_hold_timer[h] > 5'd0) anim_hold_timer[h] <= anim_hold_timer[h] - 5'd1;
+              if (last_tgt_ttl[h] > 9'd0) begin
+                last_tgt_ttl[h] <= last_tgt_ttl[h] - 9'd1;
+                if (last_tgt_ttl[h] == 9'd1) last_tgt_kind[h] <= TGT_NONE;
+              end
+
+              if (heroes[h].stun_timer    > 12'd0) heroes[h].stun_timer    <= heroes[h].stun_timer    - 12'd1;
+              if (heroes[h].slow_timer    > 12'd0) heroes[h].slow_timer    <= heroes[h].slow_timer    - 12'd1;
+              if (heroes[h].blind_timer   > 12'd0) heroes[h].blind_timer   <= heroes[h].blind_timer   - 12'd1;
+              if (heroes[h].fragile_timer > 12'd0) heroes[h].fragile_timer <= heroes[h].fragile_timer - 12'd1;
+              if (heroes[h].haste_timer   > 12'd0) heroes[h].haste_timer   <= heroes[h].haste_timer   - 12'd1;
+              if (heroes[h].burn_timer    > 12'd0) heroes[h].burn_timer    <= heroes[h].burn_timer    - 12'd1;
+              if (heroes[h].reveal_timer  > 12'd0) heroes[h].reveal_timer  <= heroes[h].reveal_timer  - 12'd1;
+              if (heroes[h].ooc_timer     < 12'd600) heroes[h].ooc_timer   <= heroes[h].ooc_timer     + 12'd1;
+
+              if (heroes[h].shield_timer > 12'd0) begin
+                heroes[h].shield_timer <= heroes[h].shield_timer - 12'd1;
+                if (heroes[h].shield_timer == 12'd1) heroes[h].shield <= 12'd0;
+              end
+
+              if (heroes[h].reload_timer > 12'd0) begin
+                heroes[h].reload_timer <= heroes[h].reload_timer - 12'd1;
+                if (heroes[h].reload_timer == 12'd1) heroes[h].ammo <= YANG_MAG_SIZE;
+              end
+
+              if (!heroes[h].alive) begin
+                if (heroes[h].respawn_timer <= 12'd1) begin
+                  px_t sp_x, sp_y, opp_x, opp_y;
+                  sp_y  = (h == 0) ? HERO_1P_SPAWN_Y : HERO_2P_SPAWN_Y;
+                  opp_x = fp_to_px(heroes[(h == 0) ? 1 : 0].x_fp);
+                  opp_y = fp_to_px(heroes[(h == 0) ? 1 : 0].y_fp);
+                  sp_x  = (h == 0) ? HERO_1P_SPAWN_X : HERO_2P_SPAWN_X;
+                  if (heroes[(h == 0) ? 1 : 0].alive &&
+                      ((opp_x >= sp_x ? opp_x - sp_x : sp_x - opp_x) < (HITBOX_HERO_R + HITBOX_HERO_R)) &&
+                      ((opp_y >= sp_y ? opp_y - sp_y : sp_y - opp_y) < (HITBOX_HERO_R + HITBOX_HERO_R))) begin
+                    sp_x = (opp_x >= 12'd512) ? 12'd468 : 12'd556;
+                  end
+                  heroes[h].alive         <= 1'b1;
+                  heroes[h].hp            <= hst_arr[h].max_hp;
+                  heroes[h].shield        <= 12'd0;
+                  heroes[h].x_fp          <= px_to_fp(sp_x);
+                  heroes[h].y_fp          <= px_to_fp(sp_y);
+                  heroes[h].ammo          <= YANG_MAG_SIZE;
+                  heroes[h].anim_state    <= ANIM_IDLE;
+                  heroes[h].respawn_timer <= 12'd0;
+                end else begin
+                  heroes[h].respawn_timer <= heroes[h].respawn_timer - 12'd1;
+                end
+              end else if (sec_pulse_w) begin
+                if (heroes[h].hp + reg_add_arr[h] >= hst_arr[h].max_hp)
+                  heroes[h].hp <= hst_arr[h].max_hp;
+                else
+                  heroes[h].hp <= heroes[h].hp + reg_add_arr[h];
+              end
+            end
+
+            if (!boss.alive) begin
+              if (boss.respawn_timer <= 14'd1) begin
+                boss.alive         <= 1'b1;
+                boss.x_fp          <= px_to_fp(BOSS_SPAWN_X);
+                boss.y_fp          <= px_to_fp(BOSS_SPAWN_Y);
+                boss.hp            <= lut_boss_max_hp;
+                boss.max_hp        <= lut_boss_max_hp;
+                boss.hit_cnt       <= 2'd0;
+                boss.atk_cd        <= 12'd0;
+                boss.ooc_timer     <= 12'd0;
+                boss.respawn_timer <= 14'd0;
+                // Push any hero standing inside the Boss spawn footprint cleanly outside R=42 px
+                for (int bh = 0; bh < NUM_HEROES; bh++) begin
+                  px_t bhx, bhy, bdx, bdy;
+                  bhx = fp_to_px(heroes[bh].x_fp);
+                  bhy = fp_to_px(heroes[bh].y_fp);
+                  bdx = (bhx >= BOSS_SPAWN_X) ? (bhx - BOSS_SPAWN_X) : (BOSS_SPAWN_X - bhx);
+                  bdy = (bhy >= BOSS_SPAWN_Y) ? (bhy - BOSS_SPAWN_Y) : (BOSS_SPAWN_Y - bhy);
+                  if (heroes[bh].alive && bdx < (HITBOX_HERO_R + HITBOX_BOSS_R) && bdy < (HITBOX_HERO_R + HITBOX_BOSS_R))
+                    heroes[bh].x_fp <= px_to_fp(12'd872);
+                end
+              end else begin
+                boss.respawn_timer <= boss.respawn_timer - 14'd1;
+              end
+            end else begin
+              if (boss.atk_cd > 12'd0) boss.atk_cd <= boss.atk_cd - 12'd1;
+              if (boss.ooc_timer < 12'd600) boss.ooc_timer <= boss.ooc_timer + 12'd1;
+              if (sec_pulse_w && boss.ooc_timer >= BOSS_OOC_TICKS) begin
+                boss.hp <= (boss.hp + BOSS_OOC_REGEN_PS >= boss.max_hp) ? boss.max_hp : (boss.hp + BOSS_OOC_REGEN_PS);
+              end
+            end
+
+            if (vanguard.active && vanguard.atk_cd > 12'd0)
+              vanguard.atk_cd <= vanguard.atk_cd - 12'd1;
+
+            for (int mp = 0; mp < NUM_MEDPACKS; mp++) begin
+              if (!medpacks[mp].active) begin
+                if (medpacks[mp].respawn_timer <= 14'd1) begin
+                  medpacks[mp].active        <= 1'b1;
+                  medpacks[mp].respawn_timer <= 14'd0;
+                end else begin
+                  medpacks[mp].respawn_timer <= medpacks[mp].respawn_timer - 14'd1;
+                end
+              end
+            end
+
+            // Tick down floating red damage popups (rise smoothly upward for 0.6s)
+            for (int k = 0; k < MAX_DMG_POPUPS; k++) begin
+              if (popup_ttl[k] > 6'd0) begin
+                popup_ttl[k] <= popup_ttl[k] - 6'd1;
+                if (popup_ttl[k] == 6'd1) begin
+                  dmg_popups[k].active <= 1'b0;
+                end else begin
+                  dmg_popups[k].age <= (6'd36 - popup_ttl[k]) >> 2;
                 end
               end
             end
           end
 
-          // Tick down floating red damage popups (rise smoothly upward for 0.6s)
-          for (int k = 0; k < MAX_DMG_POPUPS; k++) begin
-            if (popup_ttl[k] > 6'd0) begin
-              popup_ttl[k] <= popup_ttl[k] - 6'd1;
-              if (popup_ttl[k] == 6'd1) begin
-                dmg_popups[k].active <= 1'b0;
-              end else begin
-                dmg_popups[k].age <= (6'd36 - popup_ttl[k]) >> 2;
-              end
-            end
+          // Time-multiplexed medpack pickup check (1 pair/cycle via unified sc_*)
+          if (sc_hit_atk_w) begin
+            medpacks[loop_idx[1]].active        <= 1'b0;
+            medpacks[loop_idx[1]].respawn_timer <= MEDPACK_RESPAWN_TICKS;
+            heroes[loop_idx[0]].hp              <= (heroes[loop_idx[0]].hp + hst_arr[loop_idx[0]].medpack_heal >= hst_arr[loop_idx[0]].max_hp)
+                                                   ? hst_arr[loop_idx[0]].max_hp
+                                                   : (heroes[loop_idx[0]].hp + hst_arr[loop_idx[0]].medpack_heal);
+            heroes[loop_idx[0]].haste_timer     <= MEDPACK_HASTE_TICKS;
+            heroes[loop_idx[0]].haste_pct       <= MEDPACK_HASTE_PCT[5:0];
+            heroes[loop_idx[0]].haste_is_rmb    <= 1'b0;
           end
 
-          loop_idx <= 5'd0;
-          mf_state <= MF_HERO_PHYS;
+          if (loop_idx == 5'd3) begin
+            loop_idx <= 5'd0;
+            mf_state <= MF_HERO_PHYS;
+          end else begin
+            loop_idx <= loop_idx + 5'd1;
+          end
         end
 
         // --------------------------------------------------------------------
-        // Step 2: Fetch 8 Hero Tiles from Shared map_tiles.mem BRAM -> Apply Physics
+        // Step 2: Shared single hero_physics + 9-obstacle solid collision scan
+        //         across P1 (loop_idx 0..9) & P2 (loop_idx 10..19)
         // --------------------------------------------------------------------
         MF_HERO_PHYS: begin
-          case (loop_idx)
-            5'd0: begin
-              loop_idx <= 5'd1;
-            end
-            5'd1: begin
-              p1_tile_xy    <= phys_map_tile_a;
-              p1_tile_xonly <= phys_map_tile_b;
-              loop_idx      <= 5'd2;
-            end
-            5'd2: begin
-              p1_tile_yonly <= phys_map_tile_a;
-              p1_tile_mid   <= phys_map_tile_b;
-              loop_idx      <= 5'd3;
-            end
-            5'd3: begin
-              p2_tile_xy    <= phys_map_tile_a;
-              p2_tile_xonly <= phys_map_tile_b;
-              loop_idx      <= 5'd4;
-            end
-            5'd4: begin
-              p2_tile_yonly <= phys_map_tile_a;
-              p2_tile_mid   <= phys_map_tile_b;
-              loop_idx      <= 5'd5;
-            end
-            default: begin
-              heroes[0].x_fp           <= p1_nx_fp;
-              heroes[0].y_fp           <= p1_ny_fp;
-              heroes[0].facing_dir     <= p1_ndir;
-              heroes[0].bush_id        <= p1_nbush;
-              heroes[0].dash_dr_active <= wang_dash_active;
-              if (p1_nbush == 3'd0 || p1_nbush != heroes[0].bush_id)
-                bush_exposed[0] <= 1'b0;
+          // Latch tilemap BRAM results during pstep 1 & 2
+          if (phys_pstep_w == 5'd1) begin
+            phys_tile_xy_r    <= phys_map_tile_a;
+            phys_tile_xonly_r <= phys_map_tile_b;
+          end else if (phys_pstep_w == 5'd2) begin
+            phys_tile_yonly_r <= phys_map_tile_a;
+            phys_tile_mid_r   <= phys_map_tile_b;
+          end
 
-              heroes[1].x_fp           <= p2_nx_fp;
-              heroes[1].y_fp           <= p2_ny_fp;
-              heroes[1].facing_dir     <= p2_ndir;
-              heroes[1].bush_id        <= p2_nbush;
-              if (p2_nbush == 3'd0 || p2_nbush != heroes[1].bush_id)
-                bush_exposed[1] <= 1'b0;
+          // Accumulate solid collision flags across obstacles 0..8
+          if (phys_pstep_w == 5'd0) begin
+            obs_blk_xy_r    <= obs_hit_xy_w;
+            obs_blk_xonly_r <= obs_hit_xo_w;
+            obs_blk_yonly_r <= obs_hit_yo_w;
+            obs_blk_mid_r   <= obs_hit_md_w;
+          end else if (phys_pstep_w <= 5'd8) begin
+            obs_blk_xy_r    <= obs_blk_xy_r    | obs_hit_xy_w;
+            obs_blk_xonly_r <= obs_blk_xonly_r | obs_hit_xo_w;
+            obs_blk_yonly_r <= obs_blk_yonly_r | obs_hit_yo_w;
+            obs_blk_mid_r   <= obs_blk_mid_r   | obs_hit_md_w;
+          end
 
-              if (heroes[0].alive) begin
-                if (heroes[0].stun_timer > 12'd0) heroes[0].anim_state <= ANIM_STUNNED;
-                else if (anim_hold_timer[0] > 5'd0) heroes[0].anim_state <= anim_hold_state[0];
-                else if (p1_in_eng.move_dx != 0 || p1_in_eng.move_dy != 0) heroes[0].anim_state <= ANIM_WALK;
-                else heroes[0].anim_state <= ANIM_IDLE;
-              end
-              if (heroes[1].alive) begin
-                if (heroes[1].stun_timer > 12'd0) heroes[1].anim_state <= ANIM_STUNNED;
-                else if (heroes[1].reload_timer > 12'd0) heroes[1].anim_state <= ANIM_RELOAD;
-                else if (anim_hold_timer[1] > 5'd0) heroes[1].anim_state <= anim_hold_state[1];
-                else if (p2_in_eng.move_dx != 0 || p2_in_eng.move_dy != 0) heroes[1].anim_state <= ANIM_WALK;
-                else heroes[1].anim_state <= ANIM_IDLE;
-              end
-
-              loop_idx <= 5'd0;
-              mf_state <= MF_WANG_FSM;
+          if (loop_idx == 5'd9) begin
+            // Commit P1!
+            heroes[0].x_fp           <= phys_nx_fp;
+            heroes[0].y_fp           <= phys_ny_fp;
+            heroes[0].facing_dir     <= phys_ndir;
+            heroes[0].bush_id        <= phys_nbush;
+            heroes[0].dash_dr_active <= wang_dash_active;
+            p1_in_fnt_r              <= phys_in_fnt;
+            if (phys_nbush == 3'd0 || phys_nbush != heroes[0].bush_id)
+              bush_exposed[0] <= 1'b0;
+            if (heroes[0].alive) begin
+              if (heroes[0].stun_timer > 12'd0) heroes[0].anim_state <= ANIM_STUNNED;
+              else if (anim_hold_timer[0] > 5'd0) heroes[0].anim_state <= anim_hold_state[0];
+              else if (p1_in_eng.move_dx != 0 || p1_in_eng.move_dy != 0) heroes[0].anim_state <= ANIM_WALK;
+              else heroes[0].anim_state <= ANIM_IDLE;
             end
-          endcase
+            loop_idx <= 5'd10;
+          end else if (loop_idx == 5'd19) begin
+            // Commit P2!
+            heroes[1].x_fp  <= phys_nx_fp;
+            heroes[1].y_fp  <= phys_ny_fp;
+            heroes[1].facing_dir <= phys_ndir;
+            heroes[1].bush_id    <= phys_nbush;
+            p2_in_fnt_r          <= phys_in_fnt;
+            if (phys_nbush == 3'd0 || phys_nbush != heroes[1].bush_id)
+              bush_exposed[1] <= 1'b0;
+            if (heroes[1].alive) begin
+              if (heroes[1].stun_timer > 12'd0) heroes[1].anim_state <= ANIM_STUNNED;
+              else if (heroes[1].reload_timer > 12'd0) heroes[1].anim_state <= ANIM_RELOAD;
+              else if (anim_hold_timer[1] > 5'd0) heroes[1].anim_state <= anim_hold_state[1];
+              else if (p2_in_world.move_dx != 0 || p2_in_world.move_dy != 0) heroes[1].anim_state <= ANIM_WALK;
+              else heroes[1].anim_state <= ANIM_IDLE;
+            end
+            loop_idx <= 5'd0;
+            mf_state <= MF_WANG_FSM;
+          end else begin
+            loop_idx <= loop_idx + 5'd1;
+          end
         end
 
         // --------------------------------------------------------------------
-        // Step 3: Trigger Wang Skill FSM -> Settle outputs
+        // Step 3: Sequential 10-target Wang scan (0..9) + FSM step (10)
         // --------------------------------------------------------------------
         MF_WANG_FSM: begin
-          mf_state <= MF_WANG_SETTLE;
+          if (loop_idx == 5'd10) begin
+            loop_idx <= 5'd0;
+            mf_state <= MF_WANG_SETTLE;
+          end else begin
+            loop_idx <= loop_idx + 5'd1;
+          end
         end
 
         MF_WANG_SETTLE: begin
@@ -1617,11 +2187,38 @@ module game_engine (
         end
 
         // --------------------------------------------------------------------
-        // Step 4: Trigger Yang Skill FSM -> Settle outputs + Apply backhop/blink
+        // Step 4: Sequential Yang AA Auto-Aim scan (0..6) + FSM step (7)
         // --------------------------------------------------------------------
         MF_YANG_FSM: begin
-          loop_idx <= 5'd0;
-          mf_state <= MF_YANG_SETTLE;
+          if (loop_idx == 5'd0) begin
+            if (ya_in_rng_w) begin
+              yang_auto_valid_r <= 1'b1;
+              yang_aa_tx_r      <= ya_cand_x_w;
+              yang_aa_ty_r      <= ya_cand_y_w;
+            end else begin
+              yang_auto_valid_r <= 1'b0;
+              yang_aa_tx_r      <= heroes[1].aim_world_x;
+              yang_aa_ty_r      <= heroes[1].aim_world_y;
+            end
+            loop_idx <= 5'd1;
+          end else if (loop_idx == 5'd3) begin
+            if (!yang_auto_valid_r && heroes[1].alive && yang_m_found_r) begin
+              yang_auto_valid_r <= 1'b1;
+              yang_aa_tx_r      <= yang_m_x_r;
+              yang_aa_ty_r      <= yang_m_y_r;
+            end
+            loop_idx <= 5'd4;
+          end else if (loop_idx < 5'd7) begin
+            if (!yang_auto_valid_r && ya_in_rng_w) begin
+              yang_auto_valid_r <= 1'b1;
+              yang_aa_tx_r      <= ya_cand_x_w;
+              yang_aa_ty_r      <= ya_cand_y_w;
+            end
+            loop_idx <= loop_idx + 5'd1;
+          end else begin
+            loop_idx <= 5'd0;
+            mf_state <= MF_YANG_SETTLE;
+          end
         end
 
         MF_YANG_SETTLE: begin
@@ -1666,29 +2263,48 @@ module game_engine (
               yang_jump_dir_r     <= yang_blink_pulse ? yang_blink_dir32 : yang_backhop_dir32;
               loop_idx            <= 5'd1;
             end else begin
-              loop_idx     <= 5'd0;
-              m_bram_sub_r <= 2'd0;
+              loop_idx       <= 5'd0;
+              m_phase_r      <= 2'd0;
+              scan_idx_r     <= 5'd0;
+              scan_hit_atk_r  <= 1'b0;
+              scan_hit_dr_r   <= 1'b0;
+              scan_hit_kind_r <= TGT_NONE;
+              scan_wp_arr_r   <= 1'b0;
               if (spawn_wave_pending) mf_state <= MF_WAVE_SPAWN;
               else                    mf_state <= MF_MINION_LOOP;
             end
-          end else if (loop_idx == 5'd1) begin
-            // 1 cycle wait for BRAM addr_xy & addr_mid
-            loop_idx <= 5'd2;
-          end else if (loop_idx == 5'd2) begin
-            p2_tile_xy  <= phys_map_tile_a;
-            p2_tile_mid <= phys_map_tile_b;
-            loop_idx    <= 5'd3;
+          end else if (loop_idx <= 5'd9) begin
+            // Cycles 1..9: scan 9 solid obstacles + wait/latch BRAM addr_xy & addr_mid on cycle 2
+            if (loop_idx == 5'd2) begin
+              phys_tile_xy_r  <= phys_map_tile_a;
+              phys_tile_mid_r <= phys_map_tile_b;
+            end
+            if (loop_idx == 5'd1) begin
+              obs_blk_xy_r    <= obs_hit_xy_w;
+              obs_blk_xonly_r <= 1'b0;
+              obs_blk_yonly_r <= 1'b0;
+              obs_blk_mid_r   <= obs_hit_md_w;
+            end else begin
+              obs_blk_xy_r    <= obs_blk_xy_r  | obs_hit_xy_w;
+              obs_blk_mid_r   <= obs_blk_mid_r | obs_hit_md_w;
+            end
+            loop_idx <= loop_idx + 5'd1;
           end else begin
-            // Commit Yang backhop / blink with exact map_tiles.mem wall check!
-            heroes[1].x_fp      <= p2_nx_fp;
-            heroes[1].y_fp      <= p2_ny_fp;
-            heroes[1].bush_id   <= p2_nbush;
-            if (p2_nbush == 3'd0 || p2_nbush != heroes[1].bush_id)
+            // Cycle 10: Commit Yang backhop / blink with exact wall + solid obstacle check!
+            heroes[1].x_fp      <= phys_nx_fp;
+            heroes[1].y_fp      <= phys_ny_fp;
+            heroes[1].bush_id   <= phys_nbush;
+            if (phys_nbush == 3'd0 || phys_nbush != heroes[1].bush_id)
               bush_exposed[1] <= 1'b0;
             yang_jump_backhop_r <= 1'b0;
             yang_jump_blink_r   <= 1'b0;
             loop_idx            <= 5'd0;
-            m_bram_sub_r        <= 2'd0;
+            m_phase_r           <= 2'd0;
+            scan_idx_r          <= 5'd0;
+            scan_hit_atk_r      <= 1'b0;
+            scan_hit_dr_r       <= 1'b0;
+            scan_hit_kind_r     <= TGT_NONE;
+            scan_wp_arr_r       <= 1'b0;
             if (spawn_wave_pending) mf_state <= MF_WAVE_SPAWN;
             else                    mf_state <= MF_MINION_LOOP;
           end
@@ -1696,35 +2312,23 @@ module game_engine (
 
         // --------------------------------------------------------------------
         // Step 5: Wave Spawner (2 Melee + 1 Ranged [+ Cannon >=3:00 every 2 waves])
+        //         Writes via single Distributed RAM write port + priority encoder!
         // --------------------------------------------------------------------
         MF_WAVE_SPAWN: begin
-          if (!sp_is_cannon_w || sp_want_cannon_w) begin
-            sp_placed_tmp = 1'b0;
-            for (int m = 0; m < MAX_MINIONS; m++) begin
-              if (!sp_placed_tmp && !minions[m].active) begin
-                minions[m].active       <= 1'b1;
-                minions[m].team         <= sp_team_w;
-                minions[m].lane         <= sp_lane_w;
-                minions[m].mtype        <= lut_mtype;
-                minions[m].x_fp         <= px_to_fp((sp_lane_w == LANE_LEFT) ? 12'd160 : 12'd728);
-                minions[m].y_fp         <= px_to_fp((sp_team_w == TEAM_1P) ? (12'd1352 + {10'd0, spawn_sub_idx[1:0]} * 12'd10)
-                                                                           : (12'd184  - {10'd0, spawn_sub_idx[1:0]} * 12'd10));
-                minions[m].facing_dir   <= (sp_team_w == TEAM_1P) ? DIR_N : DIR_S;
-                minions[m].hp           <= lut_mstats.max_hp;
-                minions[m].max_hp       <= lut_mstats.max_hp;
-                minions[m].atk_dmg      <= lut_mstats.atk_dmg;
-                minions[m].atk_cd       <= 12'd0;
-                minions[m].waypoint_idx <= 3'd0;
-                m_knock_timer[m]        <= 3'd0;
-                sp_placed_tmp            = 1'b1;
-              end
-            end
+          if ((!sp_is_cannon_w || sp_want_cannon_w) && sp_has_free_w) begin
+            m_active_r[sp_free_idx_w]    <= 1'b1;
+            m_knock_timer[sp_free_idx_w] <= 3'd0;
           end
 
           if (spawn_sub_idx == 4'd15) begin
             spawn_wave_pending <= 1'b0;
             loop_idx           <= 5'd0;
-            m_bram_sub_r       <= 2'd0;
+            m_phase_r          <= 2'd0;
+            scan_idx_r         <= 5'd0;
+            scan_hit_atk_r     <= 1'b0;
+            scan_hit_dr_r      <= 1'b0;
+            scan_hit_kind_r    <= TGT_NONE;
+            scan_wp_arr_r      <= 1'b0;
             mf_state           <= MF_MINION_LOOP;
           end else begin
             spawn_sub_idx <= spawn_sub_idx + 4'd1;
@@ -1732,129 +2336,172 @@ module game_engine (
         end
 
         MF_MINION_LOOP: begin
-          // Sub-cycle 0: latch Vanguard/Yang minion search, commit attacks/CD, and issue BRAM wall probe if moving
-          if (m_bram_sub_r == 2'd0) begin
-            // Sequentially find first enemy minion for Vanguard (eliminates 16-way loop in u_boss_vang!)
-            if (loop_idx == 5'd0) begin
-              if (vanguard.active && minions[0].active && (minions[0].team != vanguard.team) &&
-                  in_range(fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp),
-                           fp_to_px(minions[0].x_fp), fp_to_px(minions[0].y_fp), VANGUARD_AGGRO_PX)) begin
-                vang_m_found_r <= 1'b1;
-                vang_m_idx_r   <= 5'd0;
-                vang_m_x_r     <= fp_to_px(minions[0].x_fp);
-                vang_m_y_r     <= fp_to_px(minions[0].y_fp);
+          // Phase 0: unified sequential scanner (0=Vang->cur, 1=Yang->cur,
+          //          2..17=enemy minions 0..15, 18=Vang, 19..20=Towers, 21=Hero, 22=Nexus, 23=WP)
+          if (m_phase_r == 2'd0) begin
+            if (scan_idx_r == 5'd0) begin
+              if (!m_cur_w.active) begin
+                scan_idx_r      <= 5'd0;
+                scan_hit_atk_r  <= 1'b0;
+                scan_hit_dr_r   <= 1'b0;
+                scan_hit_kind_r <= TGT_NONE;
+                scan_wp_arr_r   <= 1'b0;
+                if (loop_idx == MAX_MINIONS[4:0] - 5'd1) begin
+                  if (wang_burn_active_frame || wang_aa_missed_struct || wang_dash_active || wang_mmb_emp_frame) begin
+                    loop_idx <= 5'd0; mf_state <= MF_MINION_SPLASH;
+                  end else if (vang_cleave_frame) begin
+                    loop_idx <= 5'd16; mf_state <= MF_MINION_SPLASH;
+                  end else begin
+                    loop_idx <= 5'd0; mf_state <= MF_TOWER_LOOP;
+                  end
+                end else begin
+                  loop_idx <= loop_idx + 5'd1;
+                end
               end else begin
-                vang_m_found_r <= 1'b0;
+                if (loop_idx == 5'd0) begin
+                  if (sc_hit_atk_w) begin
+                    vang_m_found_r <= 1'b1;
+                    vang_m_idx_r   <= 5'd0;
+                    vang_m_x_r     <= m_cx_px_w;
+                    vang_m_y_r     <= m_cy_px_w;
+                  end else begin
+                    vang_m_found_r <= 1'b0;
+                  end
+                end else if (!vang_m_found_r && sc_hit_atk_w) begin
+                  vang_m_found_r <= 1'b1;
+                  vang_m_idx_r   <= loop_idx;
+                  vang_m_x_r     <= m_cx_px_w;
+                  vang_m_y_r     <= m_cy_px_w;
+                end
+                scan_idx_r <= 5'd1;
               end
-              if (heroes[1].alive && minions[0].active && (minions[0].team == TEAM_1P) &&
-                  in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp),
-                           fp_to_px(minions[0].x_fp), fp_to_px(minions[0].y_fp), YANG_AA_RANGE_PX)) begin
+            end else if (scan_idx_r == 5'd1) begin
+              if (loop_idx == 5'd0) begin
+                if (sc_hit_atk_w) begin
+                  yang_m_found_r <= 1'b1;
+                  yang_m_x_r     <= m_cx_px_w;
+                  yang_m_y_r     <= m_cy_px_w;
+                end else begin
+                  yang_m_found_r <= 1'b0;
+                end
+              end else if (!yang_m_found_r && sc_hit_atk_w) begin
                 yang_m_found_r <= 1'b1;
-                yang_m_x_r     <= fp_to_px(minions[0].x_fp);
-                yang_m_y_r     <= fp_to_px(minions[0].y_fp);
-              end else begin
-                yang_m_found_r <= 1'b0;
+                yang_m_x_r     <= m_cx_px_w;
+                yang_m_y_r     <= m_cy_px_w;
               end
-            end else begin
-              if (!vang_m_found_r && vanguard.active && minions[loop_idx[3:0]].active &&
-                  (minions[loop_idx[3:0]].team != vanguard.team) &&
-                  in_range(fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp),
-                           fp_to_px(minions[loop_idx[3:0]].x_fp), fp_to_px(minions[loop_idx[3:0]].y_fp), VANGUARD_AGGRO_PX)) begin
-                vang_m_found_r <= 1'b1;
-                vang_m_idx_r   <= loop_idx;
-                vang_m_x_r     <= fp_to_px(minions[loop_idx[3:0]].x_fp);
-                vang_m_y_r     <= fp_to_px(minions[loop_idx[3:0]].y_fp);
-              end
-              if (!yang_m_found_r && heroes[1].alive && minions[loop_idx[3:0]].active &&
-                  (minions[loop_idx[3:0]].team == TEAM_1P) &&
-                  in_range(fp_to_px(heroes[1].x_fp), fp_to_px(heroes[1].y_fp),
-                           fp_to_px(minions[loop_idx[3:0]].x_fp), fp_to_px(minions[loop_idx[3:0]].y_fp), YANG_AA_RANGE_PX)) begin
-                yang_m_found_r <= 1'b1;
-                yang_m_x_r     <= fp_to_px(minions[loop_idx[3:0]].x_fp);
-                yang_m_y_r     <= fp_to_px(minions[loop_idx[3:0]].y_fp);
-              end
-            end
 
-            if (minions[loop_idx[3:0]].active) begin
               if (m_cur_ku_w) begin
-                // Knocked up / stunned: freeze movement & attacks while airborne (~0.75s)!
                 if (subsec_cnt[2:0] == 3'd0)
                   m_knock_timer[loop_idx[3:0]] <= m_cur_kt_w - 3'd1;
-              end else begin
-                minions[loop_idx[3:0]].facing_dir   <= m_ndir;
-                minions[loop_idx[3:0]].waypoint_idx <= m_nwp;
-                if (m_atk_fired) begin
-                  minions[loop_idx[3:0]].atk_cd <= (minions[loop_idx[3:0]].mtype == MINION_MELEE)  ? MELEE_ATK_CD_TICKS  :
-                                                   (minions[loop_idx[3:0]].mtype == MINION_RANGED) ? RANGED_ATK_CD_TICKS : CANNON_ATK_CD_TICKS;
-                end else if (minions[loop_idx[3:0]].atk_cd > 12'd0) begin
-                  minions[loop_idx[3:0]].atk_cd <= minions[loop_idx[3:0]].atk_cd - 12'd1;
+                scan_idx_r      <= 5'd0;
+                scan_hit_atk_r  <= 1'b0;
+                scan_hit_dr_r   <= 1'b0;
+                scan_hit_kind_r <= TGT_NONE;
+                scan_wp_arr_r   <= 1'b0;
+                if (loop_idx == MAX_MINIONS[4:0] - 5'd1) begin
+                  if (wang_burn_active_frame || wang_aa_missed_struct || wang_dash_active || wang_mmb_emp_frame) begin
+                    loop_idx <= 5'd0; mf_state <= MF_MINION_SPLASH;
+                  end else if (vang_cleave_frame) begin
+                    loop_idx <= 5'd16; mf_state <= MF_MINION_SPLASH;
+                  end else begin
+                    loop_idx <= 5'd0; mf_state <= MF_TOWER_LOOP;
+                  end
+                end else begin
+                  loop_idx <= loop_idx + 5'd1;
                 end
+              end else begin
+                scan_idx_r <= 5'd2;
               end
-            end
-
-            // If active, NOT knocked up, AND moving -> wait 1 cycle for shared BRAM wall check!
-            if (minions[loop_idx[3:0]].active && !m_cur_ku_w &&
-                (m_nx_fp != minions[loop_idx[3:0]].x_fp || m_ny_fp != minions[loop_idx[3:0]].y_fp)) begin
-              m_bram_sub_r <= 2'd1;
+            end else if (scan_idx_r <= 5'd22) begin
+              if (sc_hit_atk_w) begin
+                scan_hit_atk_r  <= 1'b1;
+                scan_hit_kind_r <= sc_cand_kind_w;
+                scan_hit_idx_r  <= (scan_idx_r <= 5'd17) ? (scan_idx_r - 5'd2) :
+                                   (scan_idx_r == 5'd19) ? {3'd0, sc_t0_idx_w} :
+                                   (scan_idx_r == 5'd20) ? {3'd0, sc_t1_idx_w} :
+                                   (scan_idx_r == 5'd22) ? {4'd0, sc_enemy_t_w} : 5'd0;
+                scan_hit_x_r    <= sc_mx_w;
+                scan_hit_y_r    <= sc_my_w;
+                scan_wp_arr_r   <= 1'b0;
+                scan_idx_r      <= 5'd0;
+                m_phase_r       <= 2'd1;
+              end else begin
+                scan_idx_r <= scan_idx_r + 5'd1;
+              end
             end else begin
+              // scan_idx_r == 23: waypoint arrival check
+              scan_wp_arr_r <= sc_hit_atk_w;
+              scan_idx_r    <= 5'd0;
+              m_phase_r     <= 2'd1;
+            end
+          end else if (m_phase_r == 2'd1) begin
+            // Phase 1: commit attacker CD/dir/wp into RAM via write port above
+            if (m_melee_evt.valid && m_melee_evt.tgt_kind == TGT_MINION) begin
+              // Defer melee-vs-minion target HP write to Phase 3 (strictly 1 RAM write/cycle!)
+              m_melee_defer_r <= m_melee_evt;
+              m_defer_valid_r <= 1'b1;
+              m_phase_r       <= 2'd3;
+            end else if (m_nx_fp != m_cur_w.x_fp || m_ny_fp != m_cur_w.y_fp) begin
+              m_phase_r <= 2'd2;
+            end else begin
+              m_phase_r       <= 2'd0;
+              scan_idx_r      <= 5'd0;
+              scan_hit_atk_r  <= 1'b0;
+              scan_hit_dr_r   <= 1'b0;
+              scan_hit_kind_r <= TGT_NONE;
+              scan_wp_arr_r   <= 1'b0;
               if (loop_idx == MAX_MINIONS[4:0] - 5'd1) begin
-                loop_idx <= 5'd0;
-                if (wang_burn_active_frame || wang_aa_missed_struct || vang_cleave_frame ||
-                    wang_dash_active || wang_mmb_emp_frame)
-                  mf_state <= MF_MINION_SPLASH;
-                else
-                  mf_state <= MF_TOWER_LOOP;
+                if (wang_burn_active_frame || wang_aa_missed_struct || wang_dash_active || wang_mmb_emp_frame) begin
+                  loop_idx <= 5'd0; mf_state <= MF_MINION_SPLASH;
+                end else if (vang_cleave_frame) begin
+                  loop_idx <= 5'd16; mf_state <= MF_MINION_SPLASH;
+                end else begin
+                  loop_idx <= 5'd0; mf_state <= MF_TOWER_LOOP;
+                end
               end else begin
                 loop_idx <= loop_idx + 5'd1;
               end
             end
-          end else if (m_bram_sub_r == 2'd1) begin
+          end else if (m_phase_r == 2'd2) begin
             // BRAM returns tile_a=(nx,ny) and tile_b=(cur_x,ny); meanwhile addr_a probes (nx,cur_y)
-            if (!TILE_BLOCKED[phys_map_tile_a]) begin
-              minions[loop_idx[3:0]].x_fp <= m_nx_fp;
-              minions[loop_idx[3:0]].y_fp <= m_ny_fp;
-              m_bram_sub_r <= 2'd0;
+            if (!TILE_BLOCKED[phys_map_tile_a] || !TILE_BLOCKED[phys_map_tile_b]) begin
+              m_phase_r       <= 2'd0;
+              scan_idx_r      <= 5'd0;
+              scan_hit_atk_r  <= 1'b0;
+              scan_hit_dr_r   <= 1'b0;
+              scan_hit_kind_r <= TGT_NONE;
+              scan_wp_arr_r   <= 1'b0;
               if (loop_idx == MAX_MINIONS[4:0] - 5'd1) begin
-                loop_idx <= 5'd0;
-                if (wang_burn_active_frame || wang_aa_missed_struct || vang_cleave_frame ||
-                    wang_dash_active || wang_mmb_emp_frame)
-                  mf_state <= MF_MINION_SPLASH;
-                else
-                  mf_state <= MF_TOWER_LOOP;
-              end else begin
-                loop_idx <= loop_idx + 5'd1;
-              end
-            end else if (!TILE_BLOCKED[phys_map_tile_b]) begin
-              // Slide cleanly along Y (never enter wall tile!)
-              minions[loop_idx[3:0]].y_fp <= m_ny_fp;
-              m_bram_sub_r <= 2'd0;
-              if (loop_idx == MAX_MINIONS[4:0] - 5'd1) begin
-                loop_idx <= 5'd0;
-                if (wang_burn_active_frame || wang_aa_missed_struct || vang_cleave_frame ||
-                    wang_dash_active || wang_mmb_emp_frame)
-                  mf_state <= MF_MINION_SPLASH;
-                else
-                  mf_state <= MF_TOWER_LOOP;
+                if (wang_burn_active_frame || wang_aa_missed_struct || wang_dash_active || wang_mmb_emp_frame) begin
+                  loop_idx <= 5'd0; mf_state <= MF_MINION_SPLASH;
+                end else if (vang_cleave_frame) begin
+                  loop_idx <= 5'd16; mf_state <= MF_MINION_SPLASH;
+                end else begin
+                  loop_idx <= 5'd0; mf_state <= MF_TOWER_LOOP;
+                end
               end else begin
                 loop_idx <= loop_idx + 5'd1;
               end
             end else begin
-              // Both (nx,ny) and (cur_x,ny) blocked -> check X-slide (nx,cur_y) on next cycle
-              m_bram_sub_r <= 2'd2;
+              m_phase_r <= 2'd3;
             end
           end else begin
-            // Sub-cycle 2: try X-slide (nx,cur_y), else hold position (zero wall clipping!)
-            if (!TILE_BLOCKED[phys_map_tile_a]) begin
-              minions[loop_idx[3:0]].x_fp <= m_nx_fp;
-            end
-            m_bram_sub_r <= 2'd0;
+            // Phase 3: either commit deferred melee-vs-minion OR try X-slide (nx,cur_y)
+            m_defer_valid_r <= 1'b0;
+            m_phase_r       <= 2'd0;
+            scan_idx_r      <= 5'd0;
+            scan_hit_atk_r  <= 1'b0;
+            scan_hit_dr_r   <= 1'b0;
+            scan_hit_kind_r <= TGT_NONE;
+            scan_wp_arr_r   <= 1'b0;
             if (loop_idx == MAX_MINIONS[4:0] - 5'd1) begin
-              loop_idx <= 5'd0;
-              if (wang_burn_active_frame || wang_aa_missed_struct || vang_cleave_frame ||
-                  wang_dash_active || wang_mmb_emp_frame)
-                mf_state <= MF_MINION_SPLASH;
-              else
-                mf_state <= MF_TOWER_LOOP;
+              if (wang_burn_active_frame || wang_aa_missed_struct || wang_dash_active || wang_mmb_emp_frame) begin
+                loop_idx <= 5'd0; mf_state <= MF_MINION_SPLASH;
+              end else if (vang_cleave_frame) begin
+                loop_idx <= 5'd16; mf_state <= MF_MINION_SPLASH;
+              end else begin
+                loop_idx <= 5'd0; mf_state <= MF_TOWER_LOOP;
+              end
             end else begin
               loop_idx <= loop_idx + 5'd1;
             end
@@ -1862,18 +2509,24 @@ module game_engine (
         end
 
         MF_MINION_SPLASH: begin
-          if (wang_aa_missed_struct && splash_evt.valid && splash_evt.src == DMG_SRC_HERO_1P &&
-              splash_evt.raw_dmg == wang_stats.aa_dmg) begin
-            wang_aa_missed_struct <= 1'b0;
-          end else if (wang_dash_active && !dash_hit_min_mask[loop_idx[3:0]] && splash_evt.valid &&
-                       splash_evt.src == DMG_SRC_HERO_1P && splash_evt.raw_dmg == wang_stats.lmb_dmg) begin
-            dash_hit_min_mask[loop_idx[3:0]] <= 1'b1;
+          if (loop_idx < 5'd16) begin
+            if (wang_aa_missed_struct && splash_evt.valid && splash_evt.src == DMG_SRC_HERO_1P &&
+                splash_evt.raw_dmg == wang_stats.aa_dmg) begin
+              wang_aa_missed_struct <= 1'b0;
+            end else if (wang_dash_active && !dash_hit_min_mask[loop_idx[3:0]] && splash_evt.valid &&
+                         splash_evt.src == DMG_SRC_HERO_1P && splash_evt.raw_dmg == wang_stats.lmb_dmg) begin
+              dash_hit_min_mask[loop_idx[3:0]] <= 1'b1;
+            end
           end
 
-          if (loop_idx == MAX_MINIONS[4:0] - 5'd1) begin
+          if ((loop_idx == 5'd15 && !vang_cleave_frame) || loop_idx == 5'd31) begin
             vang_cleave_frame  <= 1'b0;
             wang_mmb_emp_frame <= 1'b0;
             loop_idx           <= 5'd0;
+            scan_idx_r         <= 5'd0;
+            scan_hit_atk_r     <= 1'b0;
+            scan_hit_dr_r      <= 1'b0;
+            t_vang_in_rng_r    <= 1'b0;
             mf_state           <= MF_TOWER_LOOP;
           end else begin
             loop_idx <= loop_idx + 5'd1;
@@ -1881,9 +2534,37 @@ module game_engine (
         end
 
         MF_TOWER_LOOP: begin
-          if (!loop_idx[2]) begin
-            // 0..3: 4 高為元 Towers (5-tile = 80 px circle)
-            if (towers[tower_loop_ti_w].alive) begin
+          // Skip dead structures immediately!
+          if (!struct_in_w.alive) begin
+            scan_idx_r      <= 5'd0;
+            scan_hit_atk_r  <= 1'b0;
+            scan_hit_dr_r   <= 1'b0;
+            t_vang_in_rng_r <= 1'b0;
+            if (loop_idx == 5'd5) begin
+              loop_idx  <= 5'd0;
+              bv_mask_r <= 7'd0;
+              mf_state  <= MF_BOSS_VANG;
+            end else begin
+              loop_idx <= loop_idx + 5'd1;
+            end
+          end else if (scan_idx_r < 5'd16) begin
+            // Sequential 16-minion scan (must visit all 16 for backdoor DR check!)
+            if (sc_hit_dr_w) scan_hit_dr_r <= 1'b1;
+            if (!scan_hit_atk_r && sc_hit_atk_w) begin
+              scan_hit_atk_r <= 1'b1;
+              scan_hit_idx_r <= scan_idx_r;
+              scan_hit_x_r   <= sc_mx_w;
+              scan_hit_y_r   <= sc_my_w;
+            end
+            scan_idx_r <= scan_idx_r + 5'd1;
+          end else if (scan_idx_r == 5'd16) begin
+            // Scan Vanguard for backdoor DR + structure attack circle via unified sc_*!
+            if (sc_hit_dr_w) scan_hit_dr_r <= 1'b1;
+            t_vang_in_rng_r <= sc_hit_atk_w;
+            scan_idx_r      <= 5'd17;
+          end else begin
+            // scan_idx_r == 17: commit Tower or Nexus shot/DR/aggro!
+            if (!loop_idx[2]) begin
               towers[tower_loop_ti_w].no_minion_dr <= t_no_minion_dr;
               if (!t_hero_in_rng_w)
                 towers[tower_loop_ti_w].aggro_hero <= 1'b0;
@@ -1906,10 +2587,7 @@ module game_engine (
                   towers[tower_loop_ti_w].aggro_hero <= 1'b0;
                 end
               end
-            end
-          end else begin
-            // 4..5: 1P & 2P Nexus Defense Turrets (6-tile = 96 px circle, stronger than Towers!)
-            if (nexus[loop_idx[0]].alive) begin
+            end else begin
               nexus[loop_idx[0]].no_minion_dr <= t_no_minion_dr;
               if (!t_hero_in_rng_w)
                 nexus[loop_idx[0]].aggro_hero <= 1'b0;
@@ -1933,45 +2611,51 @@ module game_engine (
                 end
               end
             end
-          end
 
-          if (loop_idx == 5'd5) begin
-            loop_idx <= 5'd0;
-            mf_state <= MF_BOSS_VANG;
-          end else begin
-            loop_idx <= loop_idx + 5'd1;
+            scan_idx_r      <= 5'd0;
+            scan_hit_atk_r  <= 1'b0;
+            scan_hit_dr_r   <= 1'b0;
+            t_vang_in_rng_r <= 1'b0;
+            if (loop_idx == 5'd5) begin
+              loop_idx  <= 5'd0;
+              bv_mask_r <= 7'd0;
+              mf_state  <= MF_BOSS_VANG;
+            end else begin
+              loop_idx <= loop_idx + 5'd1;
+            end
           end
         end
 
         MF_BOSS_VANG: begin
-          boss_slam_second_valid <= 1'b0;
-          vang_evt_latched       <= vang_evt;
+          if (loop_idx < 5'd7) begin
+            bv_mask_r[loop_idx[2:0]] <= bv_chk_hit_w;
+            loop_idx                 <= loop_idx + 5'd1;
+          end else begin
+            boss_slam_second_valid <= 1'b0;
+            vang_evt_latched       <= vang_evt;
 
-          if (boss.alive && boss_atk_fired) begin
-            boss.atk_cd  <= BOSS_ATK_CD_TICKS;
-            boss.hit_cnt <= boss_is_slam ? 2'd0 : (boss.hit_cnt + 2'd1);
+            if (boss.alive && boss_atk_fired) begin
+              boss.atk_cd  <= BOSS_ATK_CD_TICKS;
+              boss.hit_cnt <= boss_is_slam ? 2'd0 : (boss.hit_cnt + 2'd1);
 
-            if (boss_is_slam) begin
-              if (heroes[boss_other_h_w].alive &&
-                  in_range(fp_to_px(boss.x_fp), fp_to_px(boss.y_fp),
-                           fp_to_px(heroes[boss_other_h_w].x_fp), fp_to_px(heroes[boss_other_h_w].y_fp), BOSS_SLAM_RADIUS_PX)) begin
+              if (boss_is_slam && heroes[boss_other_h_w].alive && bv_mask_r[boss_other_h_w]) begin
                 boss_slam_second_valid <= 1'b1;
                 boss_slam_second_hero  <= boss_other_h_w;
               end
             end
-          end
 
-          if (vanguard.active) begin
-            vanguard.x_fp         <= v_nx_fp;
-            vanguard.y_fp         <= v_ny_fp;
-            vanguard.facing_dir   <= v_ndir;
-            vanguard.waypoint_idx <= v_nwp;
-            if (v_atk_fired) vanguard.atk_cd <= VANGUARD_ATK_CD_TICKS;
-            if (v_cleave_pulse) vang_cleave_frame <= 1'b1;
-          end
+            if (vanguard.active) begin
+              vanguard.x_fp         <= v_nx_fp;
+              vanguard.y_fp         <= v_ny_fp;
+              vanguard.facing_dir   <= v_ndir;
+              vanguard.waypoint_idx <= v_nwp;
+              if (v_atk_fired) vanguard.atk_cd <= VANGUARD_ATK_CD_TICKS;
+              if (v_cleave_pulse) vang_cleave_frame <= 1'b1;
+            end
 
-          loop_idx <= 5'd0;
-          mf_state <= MF_BOSS_EXTRA;
+            loop_idx <= 5'd0;
+            mf_state <= MF_BOSS_EXTRA;
+          end
         end
 
         MF_BOSS_EXTRA: begin
@@ -1987,14 +2671,17 @@ module game_engine (
         end
 
         // --------------------------------------------------------------------
-        // Step 9: Step 12 Projectiles sequentially (0=BRAM, 1=step, 2..17=minions)
+        // Step 9: Step 8 Projectiles sequentially (0=BRAM, 1=step, 2..25=single in_range)
+        //         Wait 1 cycle if proj_hit_evt.valid on exit so MF_PACK_OUT sees fresh HP!
         // --------------------------------------------------------------------
         MF_PROJ_LOOP: begin
           if (proj_sub_r == 5'd0) begin
             if (!proj_cur_active) begin
               if (loop_idx == MAX_PROJECTILES[4:0] - 5'd1) begin
-                loop_idx <= 5'd0;
-                mf_state <= MF_PACK_OUT;
+                if (!proj_hit_evt.valid) begin
+                  loop_idx <= 5'd0;
+                  mf_state <= MF_PACK_OUT;
+                end
               end else begin
                 loop_idx <= loop_idx + 5'd1;
               end
@@ -2004,11 +2691,13 @@ module game_engine (
           end else if (proj_sub_r == 5'd1) begin
             proj_sub_r <= 5'd2;
           end else begin
-            if (!proj_cur_active || proj_sub_r == (MAX_MINIONS[4:0] + 5'd1)) begin
+            if (!proj_cur_active || proj_sub_r == 5'd25) begin
               proj_sub_r <= 5'd0;
               if (loop_idx == MAX_PROJECTILES[4:0] - 5'd1) begin
-                loop_idx <= 5'd0;
-                mf_state <= MF_PACK_OUT;
+                if (!proj_hit_evt.valid) begin
+                  loop_idx <= 5'd0;
+                  mf_state <= MF_PACK_OUT;
+                end
               end else begin
                 loop_idx <= loop_idx + 5'd1;
               end
@@ -2028,7 +2717,7 @@ module game_engine (
             state_pkt.frame_seq         <= frame_seq;
             state_pkt.phase             <= phase;
             state_pkt.medpack_active    <= {medpacks[1].active, medpacks[0].active};
-            state_pkt.game_sec          <= game_sec;
+            state_pkt.game_sec          <= (phase == PHASE_WAIT) ? intro_tick_r : game_sec;
             state_pkt.nexus_hp[0]       <= nexus[0].hp[11:0];
             state_pkt.nexus_hp[1]       <= nexus[1].hp[11:0];
 
@@ -2046,17 +2735,26 @@ module game_engine (
               state_pkt.heroes[h].y                <= (heroes[h].stun_timer > 12'd15 && fp_to_px(heroes[h].y_fp) > 12'd12) ?
                                                       (fp_to_px(heroes[h].y_fp) - 12'd10) : fp_to_px(heroes[h].y_fp);
               state_pkt.heroes[h].facing_dir       <= heroes[h].facing_dir;
-              state_pkt.heroes[h].aim_x            <= heroes[h].aim_world_x;
+              state_pkt.heroes[h].aim_x            <= (phase == PHASE_PLAY && h == 1 && heroes[1].alive && yang_charging_w)
+                                                      ? {7'd0, yang_charge_dir_w} : heroes[h].aim_world_x;
               state_pkt.heroes[h].aim_y            <= heroes[h].aim_world_y;
               state_pkt.heroes[h].hp               <= heroes[h].hp;
               state_pkt.heroes[h].shield           <= heroes[h].shield;
               state_pkt.heroes[h].level            <= heroes[h].level;
               state_pkt.heroes[h].anim_state       <= heroes[h].anim_state;
-              state_pkt.heroes[h].respawn_sec      <= heroes[h].respawn_timer[10:6];
+              state_pkt.heroes[h].respawn_sec      <= (phase == PHASE_WAIT) ?
+                                                      ((h == 0) ? {p1_skip_r, p1_tut_done_r, p1_tut_page_r}
+                                                                : {p2_skip_r, p2_tut_done_r, p2_tut_page_r})
+                                                      : (heroes[h].alive ?
+                                                          ((h == 0) ? {3'd0, heroes[0].aa_hit_cnt}
+                                                                    : (yang_charging_w ? yang_charge_ticks_w : 5'd0))
+                                                          : heroes[h].respawn_timer[10:6]);
               state_pkt.heroes[h].bush_id          <= heroes[h].bush_id;
               state_pkt.heroes[h].revealed         <= hero_visible_to_enemy[h];
               state_pkt.heroes[h].blinded          <= (heroes[h].blind_timer > 12'd0);
-              state_pkt.heroes[h].stunned          <= (heroes[h].stun_timer > 12'd0);
+              state_pkt.heroes[h].stunned          <= (phase == PHASE_WAIT) ?
+                                                      (spawn_flash_cnt_r >= 7'd1 && spawn_flash_cnt_r <= 7'd64)
+                                                      : (heroes[h].stun_timer > 12'd0);
               state_pkt.heroes[h].slowed           <= (heroes[h].slow_timer > 12'd0);
               state_pkt.heroes[h].fragile          <= (heroes[h].fragile_timer > 12'd0);
               state_pkt.heroes[h].reloading        <= (heroes[h].reload_timer > 12'd0);
@@ -2074,7 +2772,7 @@ module game_engine (
             state_pkt.boss.x              <= fp_to_px(boss.x_fp);
             state_pkt.boss.y              <= fp_to_px(boss.y_fp);
             state_pkt.boss.hp             <= boss.hp;
-            state_pkt.boss.respawn_sec    <= boss.respawn_timer[12:6];
+            state_pkt.boss.respawn_sec    <= (phase == PHASE_WAIT) ? (in_cover_r ? 7'd127 : spawn_flash_cnt_r) : boss.respawn_timer[12:6];
             state_pkt.boss.rsvd           <= 3'd0;
 
             state_pkt.vanguard.active      <= vanguard.active;
@@ -2114,17 +2812,17 @@ module game_engine (
 
           // Time-multiplex ONE shared calc_ratio_q4 across cycles 0..21
           if (loop_idx < MAX_MINIONS[4:0]) begin
-            state_pkt.minions[loop_idx[3:0]].active      <= minions[loop_idx[3:0]].active;
-            state_pkt.minions[loop_idx[3:0]].team        <= minions[loop_idx[3:0]].team;
-            state_pkt.minions[loop_idx[3:0]].mtype       <= minions[loop_idx[3:0]].mtype;
-            state_pkt.minions[loop_idx[3:0]].facing_dir  <= minions[loop_idx[3:0]].facing_dir;
-            state_pkt.minions[loop_idx[3:0]].knocked_up  <= m_cur_ku_w;
-            state_pkt.minions[loop_idx[3:0]].x           <= fp_to_px(minions[loop_idx[3:0]].x_fp);
+            state_pkt.minions[loop_idx[3:0]].active      <= m_cur_w.active;
+            state_pkt.minions[loop_idx[3:0]].team        <= m_cur_w.active ? m_cur_w.team       : TEAM_1P;
+            state_pkt.minions[loop_idx[3:0]].mtype       <= m_cur_w.active ? m_cur_w.mtype      : MINION_MELEE;
+            state_pkt.minions[loop_idx[3:0]].facing_dir  <= m_cur_w.active ? m_cur_w.facing_dir : DIR_S;
+            state_pkt.minions[loop_idx[3:0]].knocked_up  <= m_cur_w.active ? m_cur_ku_w         : 1'b0;
+            state_pkt.minions[loop_idx[3:0]].x           <= m_cur_w.active ? fp_to_px(m_cur_w.x_fp) : 12'd0;
             // Smooth parabolic knock-up hop upward when launched by Wang LMB!
-            state_pkt.minions[loop_idx[3:0]].y           <= fp_to_px(minions[loop_idx[3:0]].y_fp) -
-                                                            ((m_cur_kt_w >= 3'd4) ? 12'd12 : (m_cur_ku_w ? 12'd6 : 12'd0));
-            state_pkt.minions[loop_idx[3:0]].hp          <= minions[loop_idx[3:0]].hp[11:0];
-            state_pkt.minions[loop_idx[3:0]].hp_ratio_q4 <= pack_q4_w;
+            state_pkt.minions[loop_idx[3:0]].y           <= m_cur_w.active ? (fp_to_px(m_cur_w.y_fp) -
+                                                            ((m_cur_kt_w >= 3'd4) ? 12'd12 : (m_cur_ku_w ? 12'd6 : 12'd0))) : 12'd0;
+            state_pkt.minions[loop_idx[3:0]].hp          <= m_cur_w.active ? m_cur_w.hp[11:0]   : 12'd0;
+            state_pkt.minions[loop_idx[3:0]].hp_ratio_q4 <= m_cur_w.active ? pack_q4_w          : 4'd0;
           end else if (loop_idx == 5'd16) begin
             state_pkt.heroes[0].exp_ratio_q4 <= pack_q4_w;
           end else if (loop_idx == 5'd17) begin

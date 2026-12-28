@@ -14,9 +14,18 @@
 module lane_unit_ctrl (
   input  logic                      is_struct_mode, // 0: Minion loop, 1: Tower/Nexus loop
   input  logic [1:0]                hero_visible_to_enemy,
+  input  logic                      scan_hit_atk_in,
+  input  logic                      scan_hit_dr_in,
+  input  game_pkg::target_kind_e    scan_hit_kind_in,
+  input  logic                      scan_wp_arr_in,
+  input  logic                      scan_vang_in_rng_in,
+  input  logic [4:0]                scan_hit_idx_in,
+  input  game_pkg::px_t             scan_hit_x_in,
+  input  game_pkg::px_t             scan_hit_y_in,
+  output game_pkg::px_t             m_wp_x_out,
+  output game_pkg::px_t             m_wp_y_out,
   input  game_pkg::minion_state_t   m_in,
   input  game_pkg::hero_state_t     heroes  [game_pkg::NUM_HEROES],
-  input  game_pkg::minion_state_t   minions [game_pkg::MAX_MINIONS],
   input  game_pkg::tower_state_t    towers  [game_pkg::NUM_TOWERS],
   input  game_pkg::nexus_state_t    nexus   [game_pkg::NUM_NEXUS],
   input  game_pkg::vanguard_state_t vanguard,
@@ -54,23 +63,23 @@ module lane_unit_ctrl (
     end else begin
       if (team == TEAM_1P) begin
         case (idx)
-          3'd0:    return 12'd736;
-          3'd1:    return 12'd784;
-          3'd2:    return 12'd848;
-          3'd3:    return 12'd856;
-          3'd4:    return 12'd848;
-          3'd5:    return 12'd784;
+          3'd0:    return 12'd728;
+          3'd1:    return 12'd752;
+          3'd2:    return 12'd776;
+          3'd3:    return 12'd784;
+          3'd4:    return 12'd776;
+          3'd5:    return 12'd752;
           3'd6:    return 12'd728;
           default: return NEXUS_2P_X;
         endcase
       end else begin
         case (idx)
-          3'd0:    return 12'd736;
-          3'd1:    return 12'd784;
-          3'd2:    return 12'd848;
-          3'd3:    return 12'd856;
-          3'd4:    return 12'd848;
-          3'd5:    return 12'd784;
+          3'd0:    return 12'd728;
+          3'd1:    return 12'd752;
+          3'd2:    return 12'd776;
+          3'd3:    return 12'd784;
+          3'd4:    return 12'd776;
+          3'd5:    return 12'd752;
           3'd6:    return 12'd728;
           default: return NEXUS_1P_X;
         endcase
@@ -131,81 +140,31 @@ module lane_unit_ctrl (
   endfunction
 
   // --------------------------------------------------------------------------
-  // 0. Shared 16-Minion Scanner (Muxed between Minion AI & Tower/Nexus AI!)
+  // 0. External Sequential 16-Minion Scanner Interface (eliminates 16-way loop!)
   // --------------------------------------------------------------------------
-  logic  is_nexus_w;
-  px_t   mx, my, tx, ty, t_rng_w;
-  team_e m_enemy_t, t_enemy_t;
-  px_t   scan_x, scan_y, scan_rad;
-  team_e scan_enemy_t;
-  logic  scan_hit_atk, scan_hit_dr;
+  logic       is_nexus_w;
+  px_t        mx, my, tx, ty, t_rng_w;
+  team_e      m_enemy_t, t_enemy_t;
+  logic       scan_hit_atk, scan_hit_dr;
   logic [4:0] scan_hit_idx;
-  px_t   scan_hit_x, scan_hit_y;
-  logic [11:0] sc_mx, sc_my, sc_dx, sc_dy;
-  logic [6:0]  sc_max7, sc_min7;
-  logic [7:0]  sc_oct8;
-  logic        sc_in_circ;
+  px_t        scan_hit_x, scan_hit_y;
 
   always_comb begin
-    mx         = fp_to_px(m_in.x_fp);
-    my         = fp_to_px(m_in.y_fp);
-    m_enemy_t  = (m_in.team == TEAM_1P) ? TEAM_2P : TEAM_1P;
+    mx           = fp_to_px(m_in.x_fp);
+    my           = fp_to_px(m_in.y_fp);
+    m_enemy_t    = (m_in.team == TEAM_1P) ? TEAM_2P : TEAM_1P;
 
-    is_nexus_w = t_idx[2];
-    tx         = is_nexus_w ? (t_idx[0] ? NEXUS_2P_X : NEXUS_1P_X) : TOWER_X[t_idx[1:0]];
-    ty         = is_nexus_w ? (t_idx[0] ? NEXUS_2P_Y : NEXUS_1P_Y) : TOWER_Y[t_idx[1:0]];
-    t_rng_w    = is_nexus_w ? NEXUS_RANGE_PX : TOWER_RANGE_PX;
-    t_enemy_t  = (t_in.team == TEAM_1P) ? TEAM_2P : TEAM_1P;
+    is_nexus_w   = t_idx[2];
+    tx           = is_nexus_w ? (t_idx[0] ? NEXUS_2P_X : NEXUS_1P_X) : TOWER_X[t_idx[1:0]];
+    ty           = is_nexus_w ? (t_idx[0] ? NEXUS_2P_Y : NEXUS_1P_Y) : TOWER_Y[t_idx[1:0]];
+    t_rng_w      = is_nexus_w ? NEXUS_RANGE_PX : TOWER_RANGE_PX;
+    t_enemy_t    = (t_in.team == TEAM_1P) ? TEAM_2P : TEAM_1P;
 
-    scan_x       = is_struct_mode ? tx        : mx;
-    scan_y       = is_struct_mode ? ty        : my;
-    scan_enemy_t = is_struct_mode ? t_enemy_t : m_enemy_t;
-    scan_rad     = is_struct_mode ? t_rng_w   : MINION_AGGRO_RADIUS_PX;
-
-    scan_hit_atk = 1'b0;
-    scan_hit_dr  = 1'b0;
-    scan_hit_idx = 5'd0;
-    scan_hit_x   = 12'd0;
-    scan_hit_y   = 12'd0;
-    sc_mx        = 12'd0;
-    sc_my        = 12'd0;
-    sc_dx        = 12'd0;
-    sc_dy        = 12'd0;
-    sc_max7      = 7'd0;
-    sc_min7      = 7'd0;
-    sc_oct8      = 8'd0;
-    sc_in_circ   = 1'b0;
-
-    for (int i = 0; i < MAX_MINIONS; i++) begin
-      if (minions[i].active && minions[i].team == scan_enemy_t) begin
-        sc_mx = fp_to_px(minions[i].x_fp);
-        sc_my = fp_to_px(minions[i].y_fp);
-        sc_dx = (scan_x >= sc_mx) ? (scan_x - sc_mx) : (sc_mx - scan_x);
-        sc_dy = (scan_y >= sc_my) ? (scan_y - sc_my) : (sc_my - scan_y);
-
-        if (is_struct_mode) begin
-          if (sc_dx <= NO_MINION_RADIUS_PX && sc_dy <= NO_MINION_RADIUS_PX)
-            scan_hit_dr = 1'b1;
-          sc_max7    = (sc_dx[6:0] >= sc_dy[6:0]) ? sc_dx[6:0] : sc_dy[6:0];
-          sc_min7    = (sc_dx[6:0] >= sc_dy[6:0]) ? sc_dy[6:0] : sc_dx[6:0];
-          sc_oct8    = {1'b0, sc_max7} + {3'b0, sc_min7[6:2]} + {4'b0, sc_min7[6:3]};
-          sc_in_circ = (sc_dx <= scan_rad) && (sc_dy <= scan_rad) && (sc_oct8 <= scan_rad[7:0]);
-          if (!scan_hit_atk && sc_in_circ) begin
-            scan_hit_atk = 1'b1;
-            scan_hit_idx = i[4:0];
-            scan_hit_x   = sc_mx;
-            scan_hit_y   = sc_my;
-          end
-        end else begin
-          if (!scan_hit_atk && sc_dx <= MINION_AGGRO_RADIUS_PX && sc_dy <= MINION_AGGRO_RADIUS_PX) begin
-            scan_hit_atk = 1'b1;
-            scan_hit_idx = i[4:0];
-            scan_hit_x   = sc_mx;
-            scan_hit_y   = sc_my;
-          end
-        end
-      end
-    end
+    scan_hit_atk = scan_hit_atk_in;
+    scan_hit_dr  = scan_hit_dr_in;
+    scan_hit_idx = scan_hit_idx_in;
+    scan_hit_x   = scan_hit_x_in;
+    scan_hit_y   = scan_hit_y_in;
   end
 
   // --------------------------------------------------------------------------
@@ -247,53 +206,13 @@ module lane_unit_ctrl (
     m_proj_req     = '0;
 
     if (!is_struct_mode && m_in.active) begin
-      // Priority 1: Enemy Minion from shared scanner
+      // Target priority selected sequentially in game_engine's single shared scanner!
       if (scan_hit_atk) begin
         m_tgt_found = 1'b1;
-        m_best_kind = TGT_MINION;
+        m_best_kind = scan_hit_kind_in;
         m_best_idx  = scan_hit_idx;
         m_best_x    = scan_hit_x;
         m_best_y    = scan_hit_y;
-      end
-
-      // Priority 2: Enemy Vanguard
-      if (!m_tgt_found && vanguard.active && vanguard.team == m_enemy_t &&
-          in_range(mx, my, fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = TGT_VANGUARD;
-        m_best_x    = fp_to_px(vanguard.x_fp);
-        m_best_y    = fp_to_px(vanguard.y_fp);
-      end
-
-      // Priority 3: Enemy Towers
-      for (int t = 0; t < NUM_TOWERS; t++) begin
-        if (!m_tgt_found && towers[t].alive && towers[t].team == m_enemy_t &&
-            in_range(mx, my, TOWER_X[t], TOWER_Y[t], MINION_AGGRO_RADIUS_PX)) begin
-          m_tgt_found = 1'b1;
-          m_best_kind = TGT_TOWER;
-          m_best_idx  = t[4:0];
-          m_best_x    = TOWER_X[t];
-          m_best_y    = TOWER_Y[t];
-        end
-      end
-
-      // Priority 4: Enemy Hero (strictly respects bush invisibility!)
-      if (!m_tgt_found && heroes[m_enemy_t].alive && hero_visible_to_enemy[m_enemy_t] &&
-          in_range(mx, my, fp_to_px(heroes[m_enemy_t].x_fp), fp_to_px(heroes[m_enemy_t].y_fp), MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = (m_enemy_t == TEAM_1P) ? TGT_HERO_1P : TGT_HERO_2P;
-        m_best_x    = fp_to_px(heroes[m_enemy_t].x_fp);
-        m_best_y    = fp_to_px(heroes[m_enemy_t].y_fp);
-      end
-
-      // Priority 5: Enemy Nexus
-      if (!m_tgt_found && nexus[m_enemy_t].alive &&
-          in_range(mx, my, m_nx_x, m_nx_y, MINION_AGGRO_RADIUS_PX)) begin
-        m_tgt_found = 1'b1;
-        m_best_kind = TGT_NEXUS;
-        m_best_idx  = {4'd0, m_enemy_t};
-        m_best_x    = m_nx_x;
-        m_best_y    = m_nx_y;
       end
 
       // Strict attack range check: Cannon (64 px) & Ranged (56 px) < Tower 5-tile (80 px) circle!
@@ -350,19 +269,21 @@ module lane_unit_ctrl (
           else               begin m_next_y_fp = m_in.y_fp - m_sy_fp; m_next_dir = DIR_N; end
         end
 
-        if (!m_tgt_found && m_in.waypoint_idx < 3'd7 &&
-            in_range(mx, my, wp_x(m_in.team, m_in.lane, m_in.waypoint_idx), wp_y(m_in.team, m_in.lane, m_in.waypoint_idx), 12'd16)) begin
+        if (!m_tgt_found && m_in.waypoint_idx < 3'd7 && scan_wp_arr_in) begin
           m_next_wp = m_in.waypoint_idx + 3'd1;
         end
       end
     end
   end
 
+  assign m_wp_x_out = wp_x(m_in.team, m_in.lane, m_in.waypoint_idx);
+  assign m_wp_y_out = wp_y(m_in.team, m_in.lane, m_in.waypoint_idx);
+
   // --------------------------------------------------------------------------
   // 2. Tower (5-tile circle = 80 px) & Nexus (6-tile circle = 96 px, stronger)
   // --------------------------------------------------------------------------
   px_t  t_hx, t_hy, t_min_x, t_min_y;
-  logic t_min_in_rng, t_hero_in_rng, t_vang_in_dr;
+  logic t_min_in_rng, t_hero_in_rng;
   dmg_t t_eff_hero_dmg, t_eff_min_dmg;
 
   always_comb begin
@@ -371,8 +292,6 @@ module lane_unit_ctrl (
     // Respects bush invisibility AND circular attack range!
     t_hero_in_rng  = heroes[t_enemy_t].alive && hero_visible_to_enemy[t_enemy_t] &&
                      in_circle(tx, ty, t_hx, t_hy, t_rng_w);
-    t_vang_in_dr   = vanguard.active && vanguard.team == t_enemy_t &&
-                     in_range(tx, ty, fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), NO_MINION_RADIUS_PX);
     t_eff_hero_dmg = is_nexus_w ? (t_hero_dmg + NEXUS_HERO_BONUS_DMG) : t_hero_dmg;
     t_eff_min_dmg  = is_nexus_w ? NEXUS_MINION_DMG : TOWER_MINION_DMG;
 
@@ -386,14 +305,14 @@ module lane_unit_ctrl (
     t_proj_req        = '0;
 
     if (is_struct_mode && t_in.alive) begin
-      if (scan_hit_dr || t_vang_in_dr) t_no_minion_dr = 1'b0;
+      // game_engine scans both 16 minions AND Vanguard (scan_idx_r == 16)!
+      if (scan_hit_dr) t_no_minion_dr = 1'b0;
 
       if (scan_hit_atk) begin
         t_min_in_rng = 1'b1;
         t_min_x      = scan_hit_x;
         t_min_y      = scan_hit_y;
-      end else if (vanguard.active && vanguard.team == t_enemy_t &&
-                   in_circle(tx, ty, fp_to_px(vanguard.x_fp), fp_to_px(vanguard.y_fp), t_rng_w)) begin
+      end else if (scan_vang_in_rng_in) begin
         t_min_in_rng = 1'b1;
         t_min_x      = fp_to_px(vanguard.x_fp);
         t_min_y      = fp_to_px(vanguard.y_fp);

@@ -22,11 +22,11 @@ package game_pkg;
   localparam int unsigned VGA_W         = 640;
   localparam int unsigned VGA_H         = 480;
 
-  // TileMap configuration: 64 x 96 tiles of 16x16 px = 1024 x 1536 px
-  localparam int unsigned TILE_SIZE_PX  = 16;
-  localparam int unsigned TILE_SHIFT    = 4;
-  localparam int unsigned MAP_COLS      = 64;
-  localparam int unsigned MAP_ROWS      = 96;
+  // TileMap configuration: 128 x 192 tiles of 8x8 px = 1024 x 1536 px (2x HD grid!)
+  localparam int unsigned TILE_SIZE_PX  = 8;
+  localparam int unsigned TILE_SHIFT    = 3;
+  localparam int unsigned MAP_COLS      = 128;
+  localparam int unsigned MAP_ROWS      = 192;
   localparam int unsigned MAP_W_PX      = MAP_COLS * TILE_SIZE_PX; // 1024
   localparam int unsigned MAP_H_PX      = MAP_ROWS * TILE_SIZE_PX; // 1536
 
@@ -244,16 +244,24 @@ package game_pkg;
   localparam px_t HERO_2P_SPAWN_Y = 12'd168;
 
   // 4 Towers (高為元): [0]=1P Left, [1]=1P Right, [2]=2P Left, [3]=2P Right
-  localparam px_t TOWER_X [NUM_TOWERS] = '{12'd160, 12'd832, 12'd160, 12'd832};
+  localparam px_t TOWER_X [NUM_TOWERS] = '{12'd160, 12'd776, 12'd160, 12'd776};
   localparam px_t TOWER_Y [NUM_TOWERS] = '{12'd984, 12'd984, 12'd552, 12'd552};
 
-  // dyy Boss spawn pocket (outside right curved lane, from map_params.svh)
-  localparam px_t BOSS_SPAWN_X    = 12'd944;
+  // dyy Boss spawn pocket (center of outward-extending circular Caesar Pool)
+  localparam px_t BOSS_SPAWN_X    = 12'd920;
   localparam px_t BOSS_SPAWN_Y    = 12'd768;
 
   // 2 Medpacks (草叢補包): [0]=Left lane bush area, [1]=Mid corridor center bush
   localparam px_t MEDPACK_X [NUM_MEDPACKS] = '{12'd128, 12'd512};
   localparam px_t MEDPACK_Y [NUM_MEDPACKS] = '{12'd768, 12'd768};
+
+  // Symmetric Entity Hitbox Half-Widths / Radii (1P == 2P guaranteed!)
+  localparam px_t HITBOX_HERO_R   = 12'd18; // 36x36 core box (64x64 Hero sprites)
+  localparam px_t HITBOX_MINION_R = 12'd12; // 24x24 core box (32x32 Minion sprites)
+  localparam px_t HITBOX_TOWER_R  = 12'd26; // 52x52 base box (64x64 Tower sprites)
+  localparam px_t HITBOX_BOSS_R   = 12'd24; // 48x48 core box (64x64 Boss sprite)
+  localparam px_t HITBOX_VANG_R   = 12'd20; // 40x40 core box (64x64 Vanguard sprite)
+  localparam px_t HITBOX_NEXUS_R  = 12'd44; // 88x88 pedestal box (128x128 Nexus sprites)
 
   // Map Toolkit Tile IDs & Bitmask Attributes (synced with map_params.svh)
   localparam logic [3:0]  T_VOID            = 4'd0;
@@ -264,11 +272,16 @@ package game_pkg;
   localparam logic [3:0]  T_SPRING          = 4'd5;
   localparam logic [3:0]  T_STONE           = 4'd6;
   localparam logic [3:0]  T_BUSH            = 4'd7;
+  localparam logic [3:0]  T_LANE_CURB       = 4'd8;
+  localparam logic [3:0]  T_STONE_WALL      = 4'd9;
+  localparam logic [3:0]  T_BASE_INLAY      = 4'd10;
+  localparam logic [3:0]  T_SPRING_RIM      = 4'd11;
+  localparam logic [3:0]  T_BOSS_PIT        = 4'd12;
 
-  localparam logic [15:0] TILE_BLOCKED      = 16'b0000_0000_0100_0001; // T_VOID, T_STONE
-  localparam logic [15:0] TILE_BULLET_BLOCK = 16'b0000_0000_0100_0001; // T_VOID, T_STONE
+  localparam logic [15:0] TILE_BLOCKED      = 16'b0000_0010_0100_0001; // T_VOID, T_STONE, T_STONE_WALL
+  localparam logic [15:0] TILE_BULLET_BLOCK = 16'b0000_0010_0100_0001; // T_VOID, T_STONE, T_STONE_WALL
   localparam logic [15:0] TILE_BUSH_MASK    = 16'b0000_0000_1000_0000; // T_BUSH
-  localparam logic [15:0] TILE_HEAL_MASK    = 16'b0000_0000_0010_0000; // T_SPRING
+  localparam logic [15:0] TILE_HEAL_MASK    = 16'b0000_1000_0010_0000; // T_SPRING, T_SPRING_RIM
 
   // Assign distinct bush_id (1..7) when standing on T_BUSH so same-bush reveal works
   function automatic logic [2:0] calc_bush_id(input logic [3:0] tid, input logic [5:0] col, input logic [6:0] row);

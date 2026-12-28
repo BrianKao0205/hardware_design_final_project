@@ -49,6 +49,7 @@ module top_master (
   player_input_t   p1_in, p1_in_eng, p2_in;
   logic sw_rst_sync1, sw_rst_sync2, sw_rst_n;
   logic rst_sync1, rst_sync2, rst_n;
+  logic btnc_sync1, btnc_sync2;
   logic game_over_r, mmb_prev_r, mmb_suppress_r;
   logic mmb_restart_pulse;
 
@@ -57,6 +58,8 @@ module top_master (
   always_ff @(posedge clk) begin
     sw_rst_sync1 <= ~sw[14];
     sw_rst_sync2 <= sw_rst_sync1;
+    btnc_sync1   <= btnC;
+    btnc_sync2   <= btnc_sync1;
     game_over_r  <= (state_pkt.phase == PHASE_WIN_1P || state_pkt.phase == PHASE_WIN_2P);
     mmb_prev_r   <= p1_in.mouse_m;
     if (!sw_rst_sync2)         mmb_suppress_r <= 1'b0;
@@ -110,12 +113,13 @@ module top_master (
     .p_in             (p1_in)
   );
 
-  // 3. Master Authoritative 60 Hz Game Engine
-  game_engine u_engine (
+  // 3. Master Authoritative 60 Hz Game Engine (with Cover + Intro Cutscene & Tutorial!)
+  game_engine #(.ENABLE_INTRO(1'b1)) u_engine (
     .clk              (clk),
     .rst_n            (rst_n),
     .tick_60hz        (frame_tick_60hz),
-    .start_match_btn  (1'b0),
+    .start_match_btn  (sw[13]),
+    .cover_start_btn  (btnc_sync2),
     .p1_in            (p1_in_eng),
     .p2_in            (p2_in),
     .state_pkt        (state_pkt),

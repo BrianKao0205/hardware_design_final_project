@@ -24,3 +24,17 @@ usage_statistics_webtalk.*
 *.bit
 *.bin
 *.ltx
+
+# Simulation recordings & rendered videos/captures
+sim_recordings/
+sim_work/
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.gif
+*.ppm
+*.rgb
+*.raw
+frames_*.hex

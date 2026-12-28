@@ -3,163 +3,278 @@
 // Module  : sprite_rom
 // File    : final.srcs/sources_1/new/assets/sprite_rom.sv
 // Author  : 蘇昱亘 (Group 13)
-// Desc    : Palette-indexed 16x16 Sprite & RGB444 Color Palette ROM.
-//           Color index 0 = transparent. Supports team accent recoloring.
+// Desc    : 2-Stage pix_en-Gated HD BRAM Sprite + BC1/DXT1 Photo ROM (35.0 BRAM):
+//           - 16+4 = 20 slots of 64x64 8-bit indexed sprites (mode 0, 20.0 BRAM)
+//             * 0..8   : 王廷基 (9 poses, pal 0)
+//             * 9..17  : 楊舜仁 v3 (9 poses, pal 1)
+//             * 18..19 : 防禦塔 (Idle/Atk, pal 2)
+//           - 2 slots of 32x32 4-bit Calculus Boss/Vanguard (0.0 BRAM dist ROM)
+//             * 20..21 : upscaled 2x via px_y_in[5:1], px_x_in[5:1] (pal 3)
+//           - 4.0 RAMB36E1 128x128 4-bit Nexus Opt 3 (mode 3, pal 4)
+//           - 7.5 BRAM Native 1:1 320x256 Hardware BC1/DXT1 Handover Photo (mode 3, pal 5)
+//             * 80x64 = 5120 blocks of 4x4 px @ 54 bits/block (R4G4B3 endpoints + 16x2b sel)
+//           - 0.5 BRAM (1 RAMB18E1) compact 1024x12b palette ROM
+//           - 3.0 RAMB36E1 direct 12-bit RGB444 32x32 minions (mode 1)
+//           - Procedural 16x16 Medpack & Projectile (mode 2, 0 BRAM)
+//           Latency: exactly 2 `en` (pix_en) cycles -> aligns with tilemap S3!
 // ============================================================================
 `timescale 1ns / 1ps
 
 module sprite_rom (
-  input  logic [3:0]      sprite_id,
-  input  logic [3:0]      px_x,
-  input  logic [3:0]      px_y,
-  input  game_pkg::team_e team,
+  input  logic            clk,
+  input  logic            en,
+  input  logic [1:0]      mode_in,    // 0=8b/4b Sprite, 1=12b Minion, 2=Proc 16x16, 3=4b Nexus / BC1 Photo
+  input  logic [4:0]      slot_in,    // mode 0: 0..21; mode 1: 0..7; mode 2: 0/1; mode 3: nex 0..7
+  input  logic [2:0]      pal_in,     // 0..3 (mode 0), 4=Nexus 4b / 5=BC1 Photo (mode 3)
+  input  logic [1:0]      tint_in,    // 0=none, 1=1P blue tint, 2=2P red tint
+  input  logic [5:0]      px_x_in,    // 0..63 (or 0..31 / 0..15)
+  input  logic [5:0]      px_y_in,    // 0..63 (or 0..31 / 0..15)
+  input  logic [8:0]      ph_x_in,    // 0..319 native 1:1 handover photo X
+  input  logic [7:0]      ph_y_in,    // 0..255 native 1:1 handover photo Y
+  input  game_pkg::team_e team_in,
   output logic            opaque,
   output logic [11:0]     rgb444
 );
   import game_pkg::*;
 
-  // Sprite ID constants
-  localparam logic [3:0] SPR_WANG     = 4'd0;
-  localparam logic [3:0] SPR_YANG     = 4'd1;
-  localparam logic [3:0] SPR_MELEE    = 4'd2;
-  localparam logic [3:0] SPR_RANGED   = 4'd3;
-  localparam logic [3:0] SPR_CANNON   = 4'd4;
-  localparam logic [3:0] SPR_TOWER    = 4'd5;
-  localparam logic [3:0] SPR_NEXUS    = 4'd6;
-  localparam logic [3:0] SPR_BOSS     = 4'd7;
-  localparam logic [3:0] SPR_VANGUARD = 4'd8;
-  localparam logic [3:0] SPR_MEDPACK  = 4'd9;
-  localparam logic [3:0] SPR_PROJ     = 4'd10;
+  // --------------------------------------------------------------------------
+  // Power-of-2 Block RAM Arrays (35.0 Block RAM Tiles: 34 RAMB36 + 2 RAMB18)
+  // --------------------------------------------------------------------------
+  (* ram_style = "block" *) logic [7:0]  rom_p16        [0:65535]; // 16.0 RAMB36E1
+  (* ram_style = "block" *) logic [7:0]  rom_p4         [0:16383]; //  4.0 RAMB36E1
+  (* ram_style = "block" *) logic [3:0]  rom_nex4       [0:32767]; //  4.0 RAMB36E1
+  (* ram_style = "block" *) logic [35:0] rom_photo_hi_a [0:4095];  //  4.0 RAMB36E1
+  (* ram_style = "block" *) logic [35:0] rom_photo_hi_b [0:1023];  //  1.0 RAMB36E1
+  (* ram_style = "block" *) logic [17:0] rom_photo_lo_a [0:4095];  //  2.0 RAMB36E1
+  (* ram_style = "block" *) logic [17:0] rom_photo_lo_b [0:1023];  //  0.5 RAMB18E1
+  (* ram_style = "block" *) logic [11:0] rom_pal        [0:1023];  //  0.5 RAMB18E1
+  (* ram_style = "block" *) logic [7:0]  rom_min_rg     [0:8191];  //  2.0 RAMB36E1
+  (* ram_style = "block" *) logic [3:0]  rom_min_b      [0:8191];  //  1.0 RAMB36E1
 
-  logic [3:0] color_idx;
+  // Downgraded Calculus Boss / Vanguard (32x32 4-bit x 2 poses -> 0.0 BRAM!)
+  (* rom_style = "distributed", ram_style = "distributed" *) logic [3:0] rom_boss4 [0:2047];
 
-  // Compact procedural 16x16 pixel-art masks (zero BRAM pressure, crisp VGA sprites)
-  logic signed [4:0] dx, dy;
-  logic [7:0] r2;
+  initial begin
+    $readmemh("spr_8b_p16.mem",       rom_p16);
+    $readmemh("spr_8b_p4.mem",        rom_p4);
+    $readmemh("spr_boss_4b.mem",      rom_boss4);
+    $readmemh("spr_nex_4b.mem",       rom_nex4);
+    $readmemh("intro_photo_hi_a.mem", rom_photo_hi_a);
+    $readmemh("intro_photo_hi_b.mem", rom_photo_hi_b);
+    $readmemh("intro_photo_lo_a.mem", rom_photo_lo_a);
+    $readmemh("intro_photo_lo_b.mem", rom_photo_lo_b);
+    $readmemh("spr_pal_12b.mem",      rom_pal);
+    $readmemh("spr_min_rg.mem",       rom_min_rg);
+    $readmemh("spr_min_b.mem",        rom_min_b);
+  end
+
+  // Exact HW BC1 /3 interpolation: ((2*a + b + 1) * 171) >> 9 == (2*a + b + 1) / 3 for 0..15
+  function automatic logic [3:0] bc_lerp3(input logic [3:0] a, input logic [3:0] b);
+    logic [5:0]  s;
+    logic [13:0] prod;
+    begin
+      s        = {1'b0, a, 1'b0} + {2'b0, b} + 6'd1;
+      prod     = s * 14'd171;
+      bc_lerp3 = prod[12:9];
+    end
+  endfunction
+
+  // BC1 block address: ph_by * 80 + ph_bx = (ph_by << 6) + (ph_by << 4) + ph_bx
+  logic [5:0]  ph_by_c;
+  logic [6:0]  ph_bx_c;
+  logic [12:0] ph_blk_addr_c;
+  logic [3:0]  boss_4b_c;
+  always_comb begin
+    ph_by_c       = ph_y_in[7:2];
+    ph_bx_c       = ph_x_in[8:2];
+    ph_blk_addr_c = {1'b0, ph_by_c, 6'd0} + {3'b0, ph_by_c, 4'd0} + {6'd0, ph_bx_c};
+    boss_4b_c     = rom_boss4[{slot_in[0], px_y_in[5:1], px_x_in[5:1]}];
+  end
+
+  // Procedural 16x16 Medpack & Projectile combinational helper (Stage 1)
+  logic signed [4:0] pdx, pdy;
+  logic [7:0]        pr2;
+  logic              proc_op_c;
+  logic [11:0]       proc_rgb_c;
 
   always_comb begin
-    dx = $signed({1'b0, px_x}) - 5'sd8;
-    dy = $signed({1'b0, px_y}) - 5'sd8;
-    r2 = (dx * dx) + (dy * dy);
-    color_idx = 4'd0; // transparent
+    pdx        = $signed({1'b0, px_x_in[3:0]}) - 5'sd8;
+    pdy        = $signed({1'b0, px_y_in[3:0]}) - 5'sd8;
+    pr2        = (pdx * pdx) + (pdy * pdy);
+    proc_op_c  = 1'b0;
+    proc_rgb_c = 12'h000;
 
-    unique case (sprite_id)
-      // 0: 1P 王廷基 (Armored tank hero with visor & bus shield crest)
-      SPR_WANG: begin
-        if (px_y >= 4'd1 && px_y <= 4'd5 && px_x >= 4'd5 && px_x <= 4'd10)
-          color_idx = (px_y == 4'd3 && (px_x == 4'd6 || px_x == 4'd9)) ? 4'd7 : 4'd3; // Head + eyes
-        else if (px_y >= 4'd6 && px_y <= 4'd12 && px_x >= 4'd3 && px_x <= 4'd12)
-          color_idx = (px_x >= 4'd6 && px_x <= 4'd9 && px_y >= 4'd7 && px_y <= 4'd10) ? 4'd6 : 4'd1; // Armor + gold crest
-        else if (px_y >= 4'd13 && px_y <= 4'd15 && ((px_x >= 4'd4 && px_x <= 4'd6) || (px_x >= 4'd9 && px_x <= 4'd11)))
-          color_idx = 4'd2; // Boots
+    if (!slot_in[0]) begin
+      if (px_x_in[3:0] >= 4'd3 && px_x_in[3:0] <= 4'd12 &&
+          px_y_in[3:0] >= 4'd3 && px_y_in[3:0] <= 4'd12) begin
+        proc_op_c = 1'b1;
+        if ((px_x_in[3:0] >= 4'd7 && px_x_in[3:0] <= 4'd8 && px_y_in[3:0] >= 4'd5 && px_y_in[3:0] <= 4'd10) ||
+            (px_y_in[3:0] >= 4'd7 && px_y_in[3:0] <= 4'd8 && px_x_in[3:0] >= 4'd5 && px_x_in[3:0] <= 4'd10))
+          proc_rgb_c = 12'h2E5;
+        else
+          proc_rgb_c = 12'hFFF;
       end
-
-      // 1: 2P 楊舜仁 (Ranged sniper/chair hero with cape & long rifle)
-      SPR_YANG: begin
-        if (px_y >= 4'd1 && px_y <= 4'd5 && px_x >= 4'd5 && px_x <= 4'd10)
-          color_idx = (px_y == 4'd3 && (px_x == 4'd6 || px_x == 4'd9)) ? 4'd7 : 4'd3;
-        else if (px_y >= 4'd6 && px_y <= 4'd11 && px_x >= 4'd4 && px_x <= 4'd11)
-          color_idx = 4'd1; // Robe/coat (recolored red for 2P)
-        else if (px_y >= 4'd7 && px_y <= 4'd8 && px_x >= 4'd11 && px_x <= 4'd15)
-          color_idx = 4'd6; // Golden rifle barrel
-        else if (px_y >= 4'd12 && px_y <= 4'd15 && ((px_x >= 4'd5 && px_x <= 4'd6) || (px_x >= 4'd9 && px_x <= 4'd10)))
-          color_idx = 4'd2;
+    end else begin
+      if (pr2 <= 8'd9) begin
+        proc_op_c  = 1'b1;
+        proc_rgb_c = 12'hFFF;
+      end else if (pr2 <= 8'd20) begin
+        proc_op_c  = 1'b1;
+        proc_rgb_c = (team_in == TEAM_1P) ? 12'h5DF : 12'hFD2;
       end
+    end
+  end
 
-      // 2: Melee Minion (compact round knight)
-      SPR_MELEE: begin
-        if (r2 <= 8'd25) color_idx = (r2 <= 8'd9) ? 4'd2 : 4'd1;
-      end
+  // --------------------------------------------------------------------------
+  // Pipeline Stage A (S1 -> S2): Synchronous Pixel & BC1 Block Reads
+  // --------------------------------------------------------------------------
+  logic [7:0]  d_p16_s2, d_p4_s2, min_rg_s2;
+  logic [3:0]  boss_4b_s2, nex_4b_s2, min_b_s2;
+  logic [35:0] ph_hia_s2, ph_hib_s2;
+  logic [17:0] ph_loa_s2, ph_lob_s2;
+  logic        ph_hi_sel_s2;
+  logic [3:0]  ph_sub_xy_s2;
+  logic [1:0]  mode_s2, tint_s2;
+  logic [4:0]  slot_s2;
+  logic [2:0]  pal_s2;
+  logic        proc_op_s2;
+  logic [11:0] proc_rgb_s2;
 
-      // 3: Ranged Minion (diamond mage)
-      SPR_RANGED: begin
-        if (((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy)) <= 5'd6)
-          color_idx = (r2 <= 8'd4) ? 4'd7 : 4'd1;
-      end
+  always_ff @(posedge clk) begin
+    if (en) begin
+      d_p16_s2     <= rom_p16       [{slot_in[3:0], px_y_in, px_x_in}];
+      d_p4_s2      <= rom_p4        [{slot_in[1:0], px_y_in, px_x_in}];
+      boss_4b_s2   <= boss_4b_c;
+      nex_4b_s2    <= rom_nex4      [{slot_in[2:0], px_y_in, px_x_in}];
+      ph_hia_s2    <= rom_photo_hi_a[ph_blk_addr_c[11:0]];
+      ph_hib_s2    <= rom_photo_hi_b[ph_blk_addr_c[9:0]];
+      ph_loa_s2    <= rom_photo_lo_a[ph_blk_addr_c[11:0]];
+      ph_lob_s2    <= rom_photo_lo_b[ph_blk_addr_c[9:0]];
+      ph_hi_sel_s2 <= ph_blk_addr_c[12];
+      ph_sub_xy_s2 <= {ph_y_in[1:0], ph_x_in[1:0]};
+      min_rg_s2    <= rom_min_rg    [{slot_in[2:0], px_y_in[4:0], px_x_in[4:0]}];
+      min_b_s2     <= rom_min_b     [{slot_in[2:0], px_y_in[4:0], px_x_in[4:0]}];
+      mode_s2      <= mode_in;
+      slot_s2      <= slot_in;
+      pal_s2       <= pal_in;
+      tint_s2      <= tint_in;
+      proc_op_s2   <= proc_op_c;
+      proc_rgb_s2  <= proc_rgb_c;
+    end
+  end
 
-      // 4: Cannon Minion (armored wheeled siege unit)
-      SPR_CANNON: begin
-        if (px_y >= 4'd3 && px_y <= 4'd12 && px_x >= 4'd2 && px_x <= 4'd13)
-          color_idx = (px_y >= 4'd6 && px_y <= 4'd9) ? 4'd6 : 4'd1;
-        else if ((px_y == 4'd13 || px_y == 4'd14) && (px_x <= 4'd5 || px_x >= 4'd10))
-          color_idx = 4'd8; // Wheels
-      end
+  // Palette 10-bit address & BC1 block decoder (Stage S2 combinational)
+  logic [9:0]  pal_addr_s2;
+  logic        pal_op_s2;
+  logic [35:0] ph_hi_s2;
+  logic [17:0] ph_lo_s2;
+  logic [3:0]  c0_r, c0_g, c0_b4, c1_r, c1_g, c1_b4;
+  logic [1:0]  ph_sel_c;
+  logic [11:0] ph_rgb_s2;
 
-      // 5: Tower 高為元 (tall fortified turret with glowing core)
-      SPR_TOWER: begin
-        if (px_y >= 4'd1 && px_y <= 4'd4 && px_x >= 4'd3 && px_x <= 4'd12)
-          color_idx = (px_x[0] == 1'b0) ? 4'd6 : 4'd1; // Battlements
-        else if (px_y >= 4'd5 && px_y <= 4'd13 && px_x >= 4'd4 && px_x <= 4'd11)
-          color_idx = (px_x >= 4'd6 && px_x <= 4'd9 && px_y >= 4'd7 && px_y <= 4'd10) ? 4'd7 : 4'd2;
-        else if (px_y >= 4'd14 && px_x >= 4'd2 && px_x <= 4'd13)
-          color_idx = 4'd8; // Base plinth
-      end
+  always_comb begin
+    // Compact 1024-entry palette layout:
+    //   0..255   Wang, 256..511 Yang, 512..767 Tower
+    //   768..783 Boss 4b, 800..815 Nexus Normal, 816..831 Nexus Critical
+    if (mode_s2 == 2'd3) begin
+      pal_addr_s2 = {2'd3, 3'b001, slot_s2[2], nex_4b_s2};
+      pal_op_s2   = (nex_4b_s2 != 4'd0);
+    end else if (!slot_s2[4]) begin
+      pal_addr_s2 = {pal_s2[1:0], d_p16_s2};
+      pal_op_s2   = (d_p16_s2 != 8'd0);
+    end else if (!slot_s2[2]) begin
+      pal_addr_s2 = {pal_s2[1:0], d_p4_s2};
+      pal_op_s2   = (d_p4_s2 != 8'd0);
+    end else begin
+      pal_addr_s2 = {2'd3, 4'd0, boss_4b_s2};
+      pal_op_s2   = (boss_4b_s2 != 4'd0);
+    end
 
-      // 6: Nexus 昆明湖 / 成功湖 (crystal lake monument)
-      SPR_NEXUS: begin
-        if (r2 <= 8'd56) begin
-          if (r2 <= 8'd12)      color_idx = 4'd7; // Glowing crystal heart
-          else if (r2 <= 8'd32) color_idx = 4'd1; // Team lake ring
-          else                  color_idx = 4'd6; // Gold rim
-        end
-      end
+    // BC1 / DXT1 decode
+    ph_hi_s2 = ph_hi_sel_s2 ? ph_hib_s2 : ph_hia_s2;
+    ph_lo_s2 = ph_hi_sel_s2 ? ph_lob_s2 : ph_loa_s2;
+    c0_r     = ph_hi_s2[35:32];
+    c0_g     = ph_lo_s2[17:14];
+    c0_b4    = {ph_lo_s2[13:11], ph_lo_s2[13]};
+    c1_r     = ph_lo_s2[10:7];
+    c1_g     = ph_lo_s2[6:3];
+    c1_b4    = {ph_lo_s2[2:0], ph_lo_s2[2]};
+    ph_sel_c = ph_hi_s2[{ph_sub_xy_s2, 1'b0} +: 2];
 
-      // 7: dyy Boss (large purple horned monster)
-      SPR_BOSS: begin
-        if (px_y <= 4'd3 && ((px_x >= 4'd2 && px_x <= 4'd4) || (px_x >= 4'd11 && px_x <= 4'd13)))
-          color_idx = 4'd6; // Horns
-        else if (r2 <= 8'd49) begin
-          if (px_y == 4'd6 && (px_x == 4'd5 || px_x == 4'd10))
-            color_idx = 4'd10; // Glowing red eyes
-          else
-            color_idx = 4'd9;  // Deep purple body
-        end
-      end
-
-      // 8: dyy Vanguard (armored purple/team charger)
-      SPR_VANGUARD: begin
-        if (r2 <= 8'd42)
-          color_idx = (px_y <= 4'd6) ? 4'd9 : 4'd1;
-      end
-
-      // 9: Medpack (white box with bright green cross)
-      SPR_MEDPACK: begin
-        if (px_x >= 4'd3 && px_x <= 4'd12 && px_y >= 4'd3 && px_y <= 4'd12) begin
-          if ((px_x >= 4'd7 && px_x <= 4'd8 && px_y >= 4'd5 && px_y <= 4'd10) ||
-              (px_y >= 4'd7 && px_y <= 4'd8 && px_x >= 4'd5 && px_x <= 4'd10))
-            color_idx = 4'd11; // Green cross
-          else
-            color_idx = 4'd7;  // White box
-        end
-      end
-
-      // 10: Projectile (bright energy core)
-      SPR_PROJ: begin
-        if (r2 <= 8'd9)       color_idx = 4'd7;
-        else if (r2 <= 8'd20) color_idx = 4'd6;
-      end
-
-      default: color_idx = 4'd0;
+    unique case (ph_sel_c)
+      2'd0:    ph_rgb_s2 = {c0_r, c0_g, c0_b4};
+      2'd1:    ph_rgb_s2 = {bc_lerp3(c0_r, c1_r), bc_lerp3(c0_g, c1_g), bc_lerp3(c0_b4, c1_b4)};
+      2'd2:    ph_rgb_s2 = {bc_lerp3(c1_r, c0_r), bc_lerp3(c1_g, c0_g), bc_lerp3(c1_b4, c0_b4)};
+      default: ph_rgb_s2 = {c1_r, c1_g, c1_b4};
     endcase
   end
 
-  // RGB444 Palette LUT with Team-1P (Blue) / Team-2P (Red) swap
+  // --------------------------------------------------------------------------
+  // Pipeline Stage B (S2 -> S3): Palette ROM Lookup + BC1 Register + Alignment
+  // --------------------------------------------------------------------------
+  logic [11:0] pal_rgb_s3, ph_rgb_s3, min_rgb_s3, proc_rgb_s3;
+  logic        idx_nz_s3, ph_en_s3, proc_op_s3;
+  logic [1:0]  mode_s3, tint_s3;
+
+  always_ff @(posedge clk) begin
+    if (en) begin
+      pal_rgb_s3  <= rom_pal[pal_addr_s2];
+      idx_nz_s3   <= pal_op_s2;
+      ph_rgb_s3   <= ph_rgb_s2;
+      ph_en_s3    <= (mode_s2 == 2'd3 && pal_s2 == 3'd5);
+      min_rgb_s3  <= {min_rg_s2, min_b_s2};
+      proc_op_s3  <= proc_op_s2;
+      proc_rgb_s3 <= proc_rgb_s2;
+      mode_s3     <= mode_s2;
+      tint_s3     <= tint_s2;
+    end
+  end
+
+  // --------------------------------------------------------------------------
+  // Stage 3 Combinational Output + Optional Vanguard Team Tint
+  // --------------------------------------------------------------------------
+  logic [11:0] raw_rgb_s3;
+  logic [4:0]  tint_r_c, tint_g_c, tint_b_c;
+
   always_comb begin
-    opaque = (color_idx != 4'd0);
-    unique case (color_idx)
-      4'd1:  rgb444 = (team == TEAM_1P) ? 12'h27F : 12'hE33; // Primary team color
-      4'd2:  rgb444 = (team == TEAM_1P) ? 12'h149 : 12'h911; // Dark team shade
-      4'd3:  rgb444 = 12'hFD9; // Skin tone
-      4'd4:  rgb444 = 12'h3B4; // Light green
-      4'd5:  rgb444 = 12'h162; // Dark green
-      4'd6:  rgb444 = 12'hFD2; // Gold / Amber
-      4'd7:  rgb444 = 12'hFFF; // White / Core glow
-      4'd8:  rgb444 = 12'h556; // Stone / Metal gray
-      4'd9:  rgb444 = 12'h93E; // dyy Boss purple
-      4'd10: rgb444 = 12'hF22; // Crimson eye
-      4'd11: rgb444 = 12'h2E5; // Medpack emerald green
-      default: rgb444 = 12'h000;
+    unique case (mode_s3)
+      2'd0: begin
+        opaque     = idx_nz_s3;
+        raw_rgb_s3 = pal_rgb_s3;
+      end
+      2'd3: begin
+        opaque     = ph_en_s3 ? 1'b1 : idx_nz_s3;
+        raw_rgb_s3 = ph_en_s3 ? ph_rgb_s3 : pal_rgb_s3;
+      end
+      2'd1: begin
+        opaque     = (min_rgb_s3 != 12'hF0F);
+        raw_rgb_s3 = min_rgb_s3;
+      end
+      default: begin
+        opaque     = proc_op_s3;
+        raw_rgb_s3 = proc_rgb_s3;
+      end
     endcase
+
+    tint_r_c = {1'b0, raw_rgb_s3[11:8]};
+    tint_g_c = {1'b0, raw_rgb_s3[7:4]};
+    tint_b_c = {1'b0, raw_rgb_s3[3:0]};
+
+    if (tint_s3 == 2'd1) begin
+      tint_r_c = {2'b0, raw_rgb_s3[11:9]};
+      tint_g_c = {1'b0, raw_rgb_s3[7:4]} + 5'd2;
+      tint_b_c = {1'b0, raw_rgb_s3[3:0]} + 5'd5;
+    end else if (tint_s3 == 2'd2) begin
+      tint_r_c = {1'b0, raw_rgb_s3[11:8]} + 5'd5;
+      tint_g_c = {2'b0, raw_rgb_s3[7:5]};
+      tint_b_c = {2'b0, raw_rgb_s3[3:1]};
+    end
+
+    rgb444 = {
+      (tint_r_c > 5'd15) ? 4'd15 : tint_r_c[3:0],
+      (tint_g_c > 5'd15) ? 4'd15 : tint_g_c[3:0],
+      (tint_b_c > 5'd15) ? 4'd15 : tint_b_c[3:0]
+    };
   end
 
 endmodule : sprite_rom

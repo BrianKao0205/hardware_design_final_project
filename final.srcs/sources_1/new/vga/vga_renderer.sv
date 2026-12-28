@@ -37,6 +37,17 @@ module vga_renderer #(
 
   localparam logic VIEWER_IDX = (VIEWER_TEAM == TEAM_2P) ? 1'b1 : 1'b0;
   localparam logic ENEMY_IDX  = ~VIEWER_IDX;
+  localparam bit   VIEW_FLIP  = (VIEWER_TEAM == TEAM_2P);
+
+  // Perspective transform (2P sees 180-deg inverted map -> both players push UP!)
+  // Constant-folded to zero LUTs for 1P Master (VIEW_FLIP == 0).
+  function automatic px_t to_vx(input px_t wx_in);
+    return VIEW_FLIP ? (12'd1023 - wx_in) : wx_in;
+  endfunction
+
+  function automatic px_t to_vy(input px_t wy_in);
+    return VIEW_FLIP ? (12'd1535 - wy_in) : wy_in;
+  endfunction
 
   // Dual Hero stat_lut instances so BOTH heroes have exact cur_hp / level max_hp
   hero_stats_t h0_stats, h1_stats;
@@ -164,8 +175,8 @@ module vga_renderer #(
   logic [10:0]        cam_y;
 
   always_comb begin
-    cam_cx_s = $signed({2'b0, state.heroes[VIEWER_IDX].x}) - 14'sd320;
-    cam_cy_s = $signed({2'b0, state.heroes[VIEWER_IDX].y}) - 14'sd240;
+    cam_cx_s = $signed({2'b0, to_vx(state.heroes[VIEWER_IDX].x)}) - 14'sd320;
+    cam_cy_s = $signed({2'b0, to_vy(state.heroes[VIEWER_IDX].y)}) - 14'sd240;
 
     if (cam_cx_s < 14'sd0)                         cam_x = 10'd0;
     else if (cam_cx_s > $signed(MAP_W_PX - VGA_W)) cam_x = 10'd384;
@@ -176,23 +187,32 @@ module vga_renderer #(
     else                                           cam_y = cam_cy_s[10:0];
   end
 
-  // Background TileMap BRAM Pipeline (map_toolkit: 3-stage pix_en latency)
+  // Background HD TileMap BRAM Pipeline (128x192 @ 8px, 32x32 seamless textures, 180-deg flip for 2P)
   // Port B synchronously fetches minimap terrain (aligned 1-to-1 with hc_s1, vc_s1!)
   logic [11:0] bg_rgb_s3;
   logic        de_s3, hs_s3, vs_s3;
   logic [9:0]  mm_x0_w, mm_y0_w;
+  logic [5:0]  mm_xw_s0;
+  logic [6:0]  mm_yw_s0;
   logic [12:0] mm_addr_s0;
+  logic [14:0] mm_map_addr_s0;
   logic [3:0]  mm_tile_s1;
 
-  assign mm_x0_w    = h_cnt - 10'd8;
-  assign mm_y0_w    = v_cnt - 10'd24;
-  assign mm_addr_s0 = {mm_y0_w[6:0], mm_x0_w[5:0]};
+  assign mm_x0_w        = h_cnt - 10'd8;
+  assign mm_y0_w        = v_cnt - 10'd24;
+  assign mm_xw_s0       = VIEW_FLIP ? (6'd63 - mm_x0_w[5:0]) : mm_x0_w[5:0];
+  assign mm_yw_s0       = VIEW_FLIP ? (7'd95 - mm_y0_w[6:0]) : mm_y0_w[6:0];
+  assign mm_addr_s0     = {mm_yw_s0, mm_xw_s0};
+  assign mm_map_addr_s0 = {mm_yw_s0, 1'b0, mm_xw_s0, 1'b0};
 
   tilemap_renderer #(
-    .MAP_W_LOG2 (6),
-    .MAP_H_LOG2 (7),
-    .MAP_FILE   ("map_tiles.mem"),
-    .TILE_FILE  ("tile_rom.mem")
+    .MAP_W_LOG2   (7),
+    .MAP_H_LOG2   (8),
+    .TILE_PX_LOG2 (3),
+    .TEX_PX_LOG2  (5),
+    .FLIP_180     (VIEW_FLIP),
+    .MAP_FILE     ("map_tiles.mem"),
+    .TILE_FILE    ("tile_rom.mem")
   ) u_tilemap_bg (
     .clk         (clk),
     .ce          (pix_en),
@@ -203,7 +223,7 @@ module vga_renderer #(
     .vs_in       (vs_in),
     .cam_x       (cam_x),
     .cam_y       (cam_y),
-    .mm_addr_in  (mm_addr_s0),
+    .mm_addr_in  (mm_map_addr_s0),
     .mm_tile_out (mm_tile_s1),
     .rgb_out     (bg_rgb_s3),
     .de_out      (de_s3),
@@ -212,25 +232,266 @@ module vga_renderer #(
   );
 
   // --------------------------------------------------------------------------
+  // Stage 0: Intro Comic Cutscene, Tutorial Cards & 12x15 Evangelion Text ROM (S0->S3)
+  // Registered horizontal/vertical text scanners -> zero dividers/multipliers!
+  // --------------------------------------------------------------------------
+  logic [11:0] intro_tick_s0;
+  logic [6:0]  spawn_cnt_s0;
+  logic        intro_cover_s0, intro_ui_s0, spawn_flash_s0;
+  logic        self_skip_s0, self_done_s0, opp_done_s0, in_comic_s0;
+  logic [2:0]  self_tut_s0;
+  logic [1:0]  comic_scene_s0;
+  logic [2:0]  it_page_s0;
+  logic [3:0]  it_row_s0, it_gx_s0, it_gy_s0;
+  logic [4:0]  it_col_s0;
+  logic        it_en_s0, it_wait_ov_s0, it_use_tut_col_s0;
+  logic [1:0]  it_wait_idx_s0;
+  logic [11:0] it_fg_s0;
+
+  // Shared registered text grid scanner
+  logic [5:0]  it_col_r, it_max_cols_w;
+  logic [4:0]  it_subx_r, it_pitch_m1_w, it_active_w;
+  logic [3:0]  it_trow_r;
+  logic [4:0]  it_tsuby_r;
+  logic [9:0]  it_x0_w, it_dy_tmp_c;
+  logic        it_band_title_w, it_band_cbody_w, it_band_tbody_w, it_band_btn_w;
+  logic        it_cov_title_w, it_cov_sub_w, it_cov_cta_w, it_cov_note_w;
+
+  always_comb begin
+    intro_tick_s0   = state.game_sec;
+    spawn_cnt_s0    = state.boss.respawn_sec;
+    intro_cover_s0  = (state.phase == PHASE_WAIT) && (spawn_cnt_s0 == 7'd127);
+    intro_ui_s0     = (state.phase == PHASE_WAIT) && (spawn_cnt_s0 == 7'd0 || spawn_cnt_s0 == 7'd127);
+    spawn_flash_s0  = (state.phase == PHASE_WAIT) && (spawn_cnt_s0 != 7'd0) && (spawn_cnt_s0 != 7'd127);
+    self_skip_s0    = state.heroes[VIEWER_IDX].respawn_sec[4];
+    self_done_s0    = state.heroes[VIEWER_IDX].respawn_sec[3];
+    self_tut_s0     = state.heroes[VIEWER_IDX].respawn_sec[2:0];
+    opp_done_s0     = state.heroes[ENEMY_IDX].respawn_sec[3];
+    in_comic_s0     = !intro_cover_s0 && !self_skip_s0 && (intro_tick_s0 < 12'd960);
+    comic_scene_s0  = (intro_tick_s0 < 12'd240) ? 2'd0 :
+                      (intro_tick_s0 < 12'd480) ? 2'd1 :
+                      (intro_tick_s0 < 12'd720) ? 2'd2 : 2'd3;
+    it_page_s0      = intro_cover_s0 ? 3'd0 : (in_comic_s0 ? {1'b0, comic_scene_s0} : {1'b1, self_tut_s0[1:0]});
+
+    it_cov_title_w  = intro_cover_s0 && (v_cnt >= 10'd24  && v_cnt < 10'd54);
+    it_cov_sub_w    = intro_cover_s0 && (v_cnt >= 10'd76  && v_cnt < 10'd91);
+    it_cov_cta_w    = intro_cover_s0 && (v_cnt >= 10'd364 && v_cnt < 10'd379);
+    it_cov_note_w   = intro_cover_s0 && (v_cnt >= 10'd414 && v_cnt < 10'd429);
+
+    it_band_title_w = !intro_cover_s0 && (v_cnt >= 10'd14 && v_cnt < 10'd44);
+    it_band_cbody_w = in_comic_s0 &&
+                      ((v_cnt >= 10'd348 && v_cnt < 10'd363) ||
+                       (v_cnt >= 10'd370 && v_cnt < 10'd385) ||
+                       (v_cnt >= 10'd392 && v_cnt < 10'd407));
+    it_band_tbody_w = !intro_cover_s0 && !in_comic_s0 && (v_cnt >= 10'd96 && v_cnt < 10'd408) && (it_tsuby_r < 5'd15);
+    it_band_btn_w   = !intro_cover_s0 && (v_cnt >= 10'd443 && v_cnt < 10'd458);
+
+    it_x0_w       = 10'd60;
+    it_pitch_m1_w = 5'd12;
+    it_active_w   = 5'd12;
+    it_max_cols_w = 6'd32;
+    if (it_cov_title_w || it_band_title_w) begin
+      it_x0_w = 10'd60; it_pitch_m1_w = 5'd25; it_active_w = 5'd24; it_max_cols_w = 6'd20;
+    end else if (it_cov_sub_w || it_cov_cta_w || it_cov_note_w || it_band_cbody_w) begin
+      it_x0_w = 10'd112; it_pitch_m1_w = 5'd12; it_active_w = 5'd12; it_max_cols_w = 6'd32;
+    end else if (it_band_tbody_w) begin
+      it_x0_w = 10'd26; it_pitch_m1_w = 5'd12; it_active_w = 5'd12; it_max_cols_w = 6'd32;
+    end else if (it_band_btn_w) begin
+      it_x0_w       = in_comic_s0 ? 10'd523 : 10'd520;
+      it_pitch_m1_w = 5'd12;
+      it_active_w   = 5'd12;
+      it_max_cols_w = in_comic_s0 ? 6'd6 : 6'd4;
+    end
+
+    it_en_s0          = 1'b0;
+    it_row_s0         = 4'd0;
+    it_col_s0         = 5'd0;
+    it_gx_s0          = 4'd0;
+    it_gy_s0          = 4'd0;
+    it_wait_ov_s0     = 1'b0;
+    it_use_tut_col_s0 = 1'b0;
+    it_wait_idx_s0    = 2'd0;
+    it_fg_s0          = 12'hFFF;
+    it_dy_tmp_c       = 10'd0;
+
+    if (intro_ui_s0 && h_cnt >= it_x0_w && it_col_r < it_max_cols_w && it_subx_r < it_active_w) begin
+      if (it_cov_title_w) begin
+        it_dy_tmp_c = v_cnt - 10'd24;
+        it_en_s0    = 1'b1;
+        it_row_s0   = 4'd5;
+        it_col_s0   = it_col_r[4:0];
+        it_gx_s0    = it_subx_r[4:1];
+        it_gy_s0    = it_dy_tmp_c[4:1];
+        it_fg_s0    = 12'hFD4;
+      end else if (it_cov_sub_w) begin
+        it_en_s0  = 1'b1;
+        it_row_s0 = 4'd6;
+        it_col_s0 = it_col_r[4:0];
+        it_gx_s0  = it_subx_r[3:0];
+        it_gy_s0  = v_cnt - 10'd76;
+        it_fg_s0  = 12'h6EF;
+      end else if (it_cov_cta_w) begin
+        it_en_s0  = 1'b1;
+        it_row_s0 = 4'd7;
+        it_col_s0 = it_col_r[4:0];
+        it_gx_s0  = it_subx_r[3:0];
+        it_gy_s0  = v_cnt - 10'd364;
+        it_fg_s0  = intro_tick_s0[4] ? 12'hFF4 : 12'hFFF;
+      end else if (it_cov_note_w) begin
+        it_en_s0  = 1'b1;
+        it_row_s0 = 4'd8;
+        it_col_s0 = it_col_r[4:0];
+        it_gx_s0  = it_subx_r[3:0];
+        it_gy_s0  = v_cnt - 10'd414;
+        it_fg_s0  = 12'hBCD;
+      end else if (it_band_title_w) begin
+        // 1. Giant 2x Evangelion Title (row 0, 20 cols x 26 px pitch -> x=60..579, y=14..43)
+        it_dy_tmp_c = v_cnt - 10'd14;
+        it_en_s0    = 1'b1;
+        it_row_s0   = 4'd0;
+        it_col_s0   = it_col_r[4:0];
+        it_gx_s0    = it_subx_r[4:1];
+        it_gy_s0    = it_dy_tmp_c[4:1];
+        if (in_comic_s0) begin
+          unique case (comic_scene_s0)
+            2'd0:    it_fg_s0 = 12'hFFF;
+            2'd1:    it_fg_s0 = 12'hF64;
+            2'd2:    it_fg_s0 = 12'hFD3;
+            default: it_fg_s0 = 12'hF54;
+          endcase
+        end else begin
+          unique case (self_tut_s0[1:0])
+            2'd0:    it_fg_s0 = 12'h6EF;
+            2'd1:    it_fg_s0 = 12'hFD4;
+            2'd2:    it_fg_s0 = 12'hF79;
+            default: it_fg_s0 = 12'h5F9;
+          endcase
+        end
+      end else if (it_band_cbody_w) begin
+        // 2. Comic Narration (3 rows x 32 cols, 13 px pitch, centered x=112..527)
+        it_en_s0  = 1'b1;
+        it_col_s0 = it_col_r[4:0];
+        it_gx_s0  = it_subx_r[3:0];
+        if (v_cnt < 10'd363) begin
+          it_row_s0 = 4'd1; it_gy_s0 = v_cnt - 10'd348; it_fg_s0 = 12'hFFE;
+        end else if (v_cnt < 10'd385) begin
+          it_row_s0 = 4'd2; it_gy_s0 = v_cnt - 10'd370; it_fg_s0 = 12'hFFE;
+        end else begin
+          it_row_s0 = 4'd3; it_gy_s0 = v_cnt - 10'd392; it_fg_s0 = 12'hFC5;
+        end
+      end else if (it_band_tbody_w) begin
+        // 3. Tutorial Card Body (13 rows x 32 cols, per-character semantic colors from distributed ROM!)
+        it_en_s0          = 1'b1;
+        it_row_s0         = it_trow_r;
+        it_col_s0         = it_col_r[4:0];
+        it_gx_s0          = it_subx_r[3:0];
+        it_gy_s0          = it_tsuby_r[3:0];
+        it_use_tut_col_s0 = 1'b1;
+        it_fg_s0          = 12'hEEF;
+      end else if (it_band_btn_w) begin
+        // 4. Bottom-right button label (row 15, cols 26..31)
+        it_en_s0  = 1'b1;
+        it_row_s0 = 4'd15;
+        it_col_s0 = 5'd26 + it_col_r[4:0];
+        it_gx_s0  = it_subx_r[3:0];
+        it_gy_s0  = v_cnt - 10'd443;
+        if (!in_comic_s0 && self_done_s0) begin
+          it_wait_ov_s0  = 1'b1;
+          it_wait_idx_s0 = it_col_r[1:0];
+          it_fg_s0       = 12'h6FB;
+        end else begin
+          it_fg_s0 = in_comic_s0 ? 12'hFD4 : ((self_tut_s0[1:0] == 2'd3) ? 12'hFF5 : 12'h7EF);
+        end
+      end
+    end
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      it_col_r   <= 6'd0;
+      it_subx_r  <= 5'd0;
+      it_trow_r  <= 4'd1;
+      it_tsuby_r <= 5'd0;
+    end else if (pix_en) begin
+      // Horizontal text grid step
+      if (h_cnt + 10'd1 == it_x0_w) begin
+        it_col_r  <= 6'd0;
+        it_subx_r <= 5'd0;
+      end else if (h_cnt >= it_x0_w && it_col_r < it_max_cols_w) begin
+        if (it_subx_r == it_pitch_m1_w) begin
+          it_subx_r <= 5'd0;
+          it_col_r  <= it_col_r + 6'd1;
+        end else begin
+          it_subx_r <= it_subx_r + 5'd1;
+        end
+      end
+      // Vertical tutorial row step (resets on last pixel of line 95 -> row 1 ready at line 96)
+      if (h_cnt == 10'd799) begin
+        if (v_cnt == 10'd95) begin
+          it_trow_r  <= 4'd1;
+          it_tsuby_r <= 5'd0;
+        end else if (v_cnt >= 10'd96 && v_cnt < 10'd407) begin
+          if (it_tsuby_r == 5'd23) begin
+            it_tsuby_r <= 5'd0;
+            it_trow_r  <= it_trow_r + 4'd1;
+          end else begin
+            it_tsuby_r <= it_tsuby_r + 5'd1;
+          end
+        end
+      end
+    end
+  end
+
+  logic        it_op_s3;
+  logic [11:0] it_rgb_s3;
+
+  intro_text_rom u_intro_txt (
+    .clk               (clk),
+    .en                (pix_en),
+    .page_en           (it_en_s0),
+    .page_id           (it_page_s0),
+    .cell_row          (it_row_s0),
+    .cell_col          (it_col_s0),
+    .gly_x             (it_gx_s0),
+    .gly_y             (it_gy_s0),
+    .use_wait_override (it_wait_ov_s0),
+    .wait_char_idx     (it_wait_idx_s0),
+    .use_tut_col       (it_use_tut_col_s0),
+    .fg_rgb_in         (it_fg_s0),
+    .opaque_s3         (it_op_s3),
+    .rgb_s3            (it_rgb_s3)
+  );
+
+  // --------------------------------------------------------------------------
   // Stage 1 (pix_en): Latch World & Screen Coordinates + Single Shared VBlank calc_ratio_q4
   // --------------------------------------------------------------------------
   px_t        wx_s1, wy_s1;
   logic [9:0] hc_s1, vc_s1;
+  logic       intro_cover_s1, intro_ui_s1, spawn_flash_s1, in_comic_s1, self_done_s1, opp_done_s1;
+  logic [1:0] comic_scene_s1;
+  logic [2:0] self_tut_s1;
+  logic [11:0] intro_tick_s1;
+  logic [6:0] spawn_cnt_s1;
   logic [3:0] h_hp_q4_r [NUM_HEROES];
   logic [3:0] t_hp_q4_r [NUM_TOWERS];
   logic [3:0] n_hp_q4_r [NUM_NEXUS];
   logic [9:0] self_sx_r, self_sy_r;
   logic signed [6:0] aim_ux_r, aim_uy_r;
+  logic signed [6:0] ychg_ux_r, ychg_uy_r;
 
-  logic [4:0] aim_dir32_w;
+  logic [4:0] aim_dir32_w, ychg_dir_w;
   hp_t        vga_q4_num_w, vga_q4_den_w;
   logic [3:0] vga_q4_out_w;
+  px_t        self_vx_w, self_vy_w;
 
   always_comb begin
+    self_vx_w = to_vx(state.heroes[VIEWER_IDX].x);
+    self_vy_w = to_vy(state.heroes[VIEWER_IDX].y);
     aim_dir32_w = vec_to_dir32(
       $signed({3'b0, cursor_x}) - $signed({3'b0, self_sx_r}),
       $signed({4'b0, cursor_y}) - $signed({3'b0, self_sy_r})
     );
+    ychg_dir_w = VIEW_FLIP ? (state.heroes[1].aim_x[4:0] ^ 5'd16) : state.heroes[1].aim_x[4:0];
 
     case (v_cnt[3:0])
       4'd6:    begin vga_q4_num_w = state.heroes[0].hp;                        vga_q4_den_w = h0_stats.max_hp; end
@@ -251,6 +512,16 @@ module vga_renderer #(
       wy_s1 <= 12'd0;
       hc_s1 <= 10'd0;
       vc_s1 <= 10'd0;
+      intro_cover_s1 <= 1'b0;
+      intro_ui_s1    <= 1'b0;
+      spawn_flash_s1 <= 1'b0;
+      in_comic_s1    <= 1'b0;
+      self_done_s1   <= 1'b0;
+      opp_done_s1    <= 1'b0;
+      comic_scene_s1 <= 2'd0;
+      self_tut_s1    <= 3'd0;
+      intro_tick_s1  <= 12'd0;
+      spawn_cnt_s1   <= 7'd0;
       h_hp_q4_r[0] <= 4'd15; h_hp_q4_r[1] <= 4'd15;
       t_hp_q4_r[0] <= 4'd15; t_hp_q4_r[1] <= 4'd15;
       t_hp_q4_r[2] <= 4'd15; t_hp_q4_r[3] <= 4'd15;
@@ -259,19 +530,34 @@ module vga_renderer #(
       self_sy_r <= 10'd240;
       aim_ux_r  <= 7'sd0;
       aim_uy_r  <= -7'sd32;
+      ychg_ux_r <= 7'sd0;
+      ychg_uy_r <= -7'sd32;
     end else if (pix_en) begin
       wx_s1 <= {2'b0, cam_x} + {2'b0, h_cnt};
       wy_s1 <= {1'b0, cam_y} + {2'b0, v_cnt};
       hc_s1 <= h_cnt;
       vc_s1 <= v_cnt;
+      intro_cover_s1 <= intro_cover_s0;
+      intro_ui_s1    <= intro_ui_s0;
+      spawn_flash_s1 <= spawn_flash_s0;
+      in_comic_s1    <= in_comic_s0;
+      self_done_s1   <= self_done_s0;
+      opp_done_s1    <= opp_done_s0;
+      comic_scene_s1 <= comic_scene_s0;
+      self_tut_s1    <= self_tut_s0;
+      intro_tick_s1  <= intro_tick_s0;
+      spawn_cnt_s1   <= spawn_cnt_s0;
 
       if (h_cnt == 10'd0) begin
         if (v_cnt == 10'd480) begin
-          self_sx_r <= state.heroes[VIEWER_IDX].x[9:0] - cam_x;
-          self_sy_r <= state.heroes[VIEWER_IDX].y[9:0] - cam_y[9:0];
+          self_sx_r <= self_vx_w[9:0] - cam_x;
+          self_sy_r <= self_vy_w[9:0] - cam_y[9:0];
         end else if (v_cnt == 10'd481) begin
           aim_ux_r  <= dir32_cos_q5(aim_dir32_w);
           aim_uy_r  <= dir32_sin_q5(aim_dir32_w);
+        end else if (v_cnt == 10'd482) begin
+          ychg_ux_r <= dir32_cos_q5(ychg_dir_w);
+          ychg_uy_r <= dir32_sin_q5(ychg_dir_w);
         end else if (v_cnt == 10'd486) h_hp_q4_r[0] <= vga_q4_out_w;
         else if (v_cnt == 10'd487)     h_hp_q4_r[1] <= vga_q4_out_w;
         else if (v_cnt == 10'd488)     t_hp_q4_r[0] <= vga_q4_out_w;
@@ -288,14 +574,22 @@ module vga_renderer #(
   // Stage 2: Combinational Hit-Tests, Animations, Damage Popups & HUD
   // --------------------------------------------------------------------------
   logic               spr_hit_c, spr_stealth_c;
-  logic [3:0]         spr_id_c, spr_px_x_c, spr_px_y_c;
+  logic [1:0]         spr_mode_c, spr_tint_c;
+  logic [4:0]         spr_slot_c;
+  logic [2:0]         spr_pal_c;
+  logic [5:0]         spr_px_x_c, spr_px_y_c;
   team_e              spr_team_c;
   logic               hpbar_hit_c, aoe_hit_c, blind_c, cursor_c, hud_hit_c, pop_hit_c;
   logic [11:0]        hpbar_rgb_c, aoe_rgb_c, hud_rgb_c, pop_rgb_c;
 
   logic [12:0]        aoe_d_c, hfx_d_c, self_ring_d_c;
-  logic [4:0]         hx_c, hy_c, hbx_c;
-  logic [3:0]         mbx_c;
+  logic [5:0]         hx_c, hy_c, hbx_c;
+  logic [4:0]         mbx_c, mr_x_c, mr_y_c;
+  logic [6:0]         nex_rx_c, nex_ry_c;
+  logic [2:0]         vdir_c;
+  logic [3:0]         h_row_c;
+  logic [1:0]         h_col_c;
+  px_t                by_draw_c;
   logic               hvis_c, h_is_stealthed_c;
   px_t                laser_sx, laser_sy, laser_ex, laser_ey, nex_x_c, nex_y_c;
   logic signed [25:0] cross_prod_c;
@@ -304,15 +598,30 @@ module vga_renderer #(
   logic [2:0]         pip_c;
   logic               viewer_won_c;
 
-  // Aim animation & AoV directional skillshot arrow temps
+  // Aim animation & AoV directional skillshot arrow + Yang 死亡綻放 sniper projector temps
   logic [9:0]         cur_dx_c, cur_dy_c;
   logic [2:0]         cur_gap_c;
-  logic               aim_in_box_c;
-  logic signed [12:0] aim_dx_s, aim_dy_s;
+  logic               aim_in_box_c, ychg_active_c, ychg_in_box_c;
+  logic [4:0]         ychg_rem_c;
+  logic [9:0]         ychg_rail_w_c, ychg_rail_d_c;
+  logic signed [12:0] aim_dx_s, aim_dy_s, ychg_dx_s, ychg_dy_s;
   (* use_dsp = "yes" *) logic signed [16:0] aim_p1_s, aim_p2_s, aim_p3_s, aim_p4_s;
+  (* use_dsp = "yes" *) logic signed [17:0] ychg_p1_s, ychg_p2_s, ychg_p3_s, ychg_p4_s;
   logic signed [16:0] aim_along_s, aim_perp_s;
+  logic signed [17:0] ychg_along_s, ychg_perp_s;
   logic [16:0]        aim_perp_abs_c;
+  logic [17:0]        ychg_perp_abs_c;
+  logic [9:0]         ychg_l_px, ychg_p_px;
   logic [7:0]         aim_l_px, aim_p_px, aim_dia_dl, aim_tip_rem, aim_tip_w;
+  // Single shared directional projectile beam projector (PROJ_YANG_LMB & PROJ_YANG_RMB)
+  logic               pbeam_hit_c, pbeam_is_lmb_c;
+  logic signed [6:0]  pbeam_dx_s, pbeam_dy_s, pbeam_ux_s, pbeam_uy_s;
+  logic [4:0]         pbeam_dir_c;
+  logic signed [13:0] pbeam_along_s, pbeam_perp_s;
+  logic [13:0]        pbeam_perp_abs_c;
+  logic signed [8:0]  pbeam_l_px;
+  logic [7:0]         pbeam_p_px;
+  logic [12:0]        pbeam_adx_c, pbeam_ady_c;
 
   // Top-Left Vision-Aware Minimap VBlank BRAM Composer (64x96 -> 1 RAMB36, ~220 LUTs!)
   // Updates all 6,144 pixels every 60 Hz frame during VBlank (13 clks/px = 79,872 < 144,000 clks)
@@ -541,8 +850,8 @@ module vga_renderer #(
   end
 
   // Minimap active-display temps (tiny 1-cycle lookup from mm_fb_s1 + mm_tile_s1!)
-  logic [5:0]         mm_x_c;
-  logic [6:0]         mm_y_c;
+  logic [5:0]         mm_x_c, mm_xw_c;
+  logic [6:0]         mm_y_c, mm_yw_c;
   logic               mm_same_bush_c, mm_vis_c;
 
   // Level badge & text rendering temps
@@ -576,13 +885,19 @@ module vga_renderer #(
   logic [11:0]        g_fg_c;
   logic               yang_laser_box_c;
   px_t                ln_px, ln_py, ln_sx, ln_sy, ln_ex, ln_ey;
+  px_t                hx_v, hy_v, self_x_v, self_y_v, ax_v, ay_v, px_v, py_v;
+  px_t                bx_v, by_v, vx_v, vy_v, tx_v, ty_v, nx_v, ny_v, mx_v, my_v, mpx_v, mpy_v;
+  px_t                pop_x_v, pop_y_v;
 
   always_comb begin
     spr_hit_c      = 1'b0;
     spr_stealth_c  = 1'b0;
-    spr_id_c       = 4'd0;
-    spr_px_x_c     = 4'd0;
-    spr_px_y_c     = 4'd0;
+    spr_mode_c     = 2'd0;
+    spr_slot_c     = 5'd0;
+    spr_pal_c      = 3'd0;
+    spr_tint_c     = 2'd0;
+    spr_px_x_c     = 6'd0;
+    spr_px_y_c     = 6'd0;
     spr_team_c     = TEAM_1P;
     hpbar_hit_c    = 1'b0;
     hpbar_rgb_c    = 12'h000;
@@ -593,17 +908,39 @@ module vga_renderer #(
     aoe_d_c        = 13'd0;
     hfx_d_c        = 13'd0;
     self_ring_d_c  = 13'd0;
-    hx_c           = 5'd0;
-    hy_c           = 5'd0;
-    hbx_c          = 5'd0;
-    mbx_c          = 4'd0;
+    hx_c           = 6'd0;
+    hy_c           = 6'd0;
+    hbx_c          = 6'd0;
+    mbx_c          = 5'd0;
+    mr_x_c         = 5'd0;
+    mr_y_c         = 5'd0;
+    nex_rx_c       = 7'd0;
+    nex_ry_c       = 7'd0;
+    vdir_c         = 3'd0;
+    h_row_c        = 4'd0;
+    h_col_c        = 2'd0;
+    by_draw_c      = 12'd0;
     hvis_c         = 1'b0;
     h_is_stealthed_c = 1'b0;
     slash_side_c   = 1'b0;
-    laser_sx       = state.heroes[1].x;
-    laser_sy       = state.heroes[1].y;
-    laser_ex       = state.heroes[1].aim_x;
-    laser_ey       = state.heroes[1].aim_y;
+    self_x_v       = to_vx(state.heroes[VIEWER_IDX].x);
+    self_y_v       = to_vy(state.heroes[VIEWER_IDX].y);
+    hx_v           = 12'd0; hy_v = 12'd0;
+    ax_v           = 12'd0; ay_v = 12'd0;
+    px_v           = 12'd0; py_v = 12'd0;
+    bx_v           = to_vx(state.boss.x);
+    by_v           = to_vy(state.boss.y);
+    vx_v           = to_vx(state.vanguard.x);
+    vy_v           = to_vy(state.vanguard.y);
+    tx_v           = 12'd0; ty_v = 12'd0;
+    nx_v           = 12'd0; ny_v = 12'd0;
+    mx_v           = 12'd0; my_v = 12'd0;
+    mpx_v          = 12'd0; mpy_v = 12'd0;
+    pop_x_v        = 12'd0; pop_y_v = 12'd0;
+    laser_sx       = to_vx(state.heroes[1].x);
+    laser_sy       = to_vy(state.heroes[1].y);
+    laser_ex       = to_vx(state.heroes[1].aim_x);
+    laser_ey       = to_vy(state.heroes[1].aim_y);
     cross_prod_c   = 26'sd0;
     aim_dx_s       = 13'sd0;
     aim_dy_s       = 13'sd0;
@@ -619,8 +956,40 @@ module vga_renderer #(
     aim_dia_dl     = 8'd0;
     aim_tip_rem    = 8'd0;
     aim_tip_w      = 8'd0;
+    ychg_active_c  = 1'b0;
+    ychg_in_box_c  = 1'b0;
+    ychg_rem_c     = 5'd0;
+    ychg_rail_w_c  = 10'd7;
+    ychg_rail_d_c  = 10'd0;
+    ychg_dx_s      = 13'sd0;
+    ychg_dy_s      = 13'sd0;
+    ychg_p1_s      = 18'sd0;
+    ychg_p2_s      = 18'sd0;
+    ychg_p3_s      = 18'sd0;
+    ychg_p4_s      = 18'sd0;
+    ychg_along_s   = 18'sd0;
+    ychg_perp_s    = 18'sd0;
+    ychg_perp_abs_c = 18'd0;
+    ychg_l_px      = 10'd0;
+    ychg_p_px      = 10'd0;
+    pbeam_hit_c    = 1'b0;
+    pbeam_is_lmb_c = 1'b0;
+    pbeam_dx_s     = 7'sd0;
+    pbeam_dy_s     = 7'sd0;
+    pbeam_ux_s     = 7'sd0;
+    pbeam_uy_s     = 7'sd0;
+    pbeam_dir_c    = 5'd0;
+    pbeam_along_s  = 14'sd0;
+    pbeam_perp_s   = 14'sd0;
+    pbeam_perp_abs_c = 14'd0;
+    pbeam_l_px     = 9'sd0;
+    pbeam_p_px     = 8'd0;
+    pbeam_adx_c    = 13'd0;
+    pbeam_ady_c    = 13'd0;
     mm_x_c         = 6'd0;
+    mm_xw_c        = 6'd0;
     mm_y_c         = 7'd0;
+    mm_yw_c        = 7'd0;
     mm_same_bush_c = 1'b0;
     mm_vis_c       = 1'b0;
     nex_x_c        = 12'd0;
@@ -687,7 +1056,9 @@ module vga_renderer #(
     // ------------------------------------------------------------------------
     for (int a = 0; a < MAX_AOE; a++) begin
       if (!aoe_hit_c && state.aoes[a].active) begin
-        aoe_d_c = approx_dist(wx_s1, wy_s1, state.aoes[a].x, state.aoes[a].y);
+        ax_v = to_vx(state.aoes[a].x);
+        ay_v = to_vy(state.aoes[a].y);
+        aoe_d_c = approx_dist(wx_s1, wy_s1, ax_v, ay_v);
         if (aoe_d_c <= {5'd0, state.aoes[a].radius_px} && aoe_d_c + 13'd5 >= {5'd0, state.aoes[a].radius_px}) begin
           aoe_hit_c = 1'b1;
           unique case (state.aoes[a].atype)
@@ -705,7 +1076,7 @@ module vga_renderer #(
     // B. Hero Attack / Skill / Shield / Stun Animations (#4a)
     // ------------------------------------------------------------------------
     // Local Hero Fixed Skill-Distance Soft Sky-Blue Range Circle (140 px = exact skill length!)
-    self_ring_d_c = oct_dist(wx_s1, wy_s1, state.heroes[VIEWER_IDX].x, state.heroes[VIEWER_IDX].y);
+    self_ring_d_c = oct_dist(wx_s1, wy_s1, self_x_v, self_y_v);
     if (!aoe_hit_c && state.heroes[VIEWER_IDX].alive) begin
       if (self_ring_d_c >= {1'b0, AIM_RING_RADIUS_PX - 12'd1} &&
           self_ring_d_c <= {1'b0, AIM_RING_RADIUS_PX + 12'd1} &&
@@ -716,90 +1087,133 @@ module vga_renderer #(
     end
 
     for (int h = 0; h < NUM_HEROES; h++) begin
+      hx_v = to_vx(state.heroes[h].x);
+      hy_v = to_vy(state.heroes[h].y);
       if (state.heroes[h].alive && ((h == VIEWER_IDX) || state.heroes[h].revealed)) begin
-        hfx_d_c = approx_dist(wx_s1, wy_s1, state.heroes[h].x, state.heroes[h].y);
+        hfx_d_c = approx_dist(wx_s1, wy_s1, hx_v, hy_v);
 
-        // Shield Aura (glowing cyan ring around hero)
-        if (!aoe_hit_c && state.heroes[h].shield > 12'd0 && hfx_d_c >= 13'd18 && hfx_d_c <= 13'd21) begin
+        // Shield Aura (glowing cyan ring around 64x64 hero)
+        if (!aoe_hit_c && state.heroes[h].shield > 12'd0 && hfx_d_c >= 13'd28 && hfx_d_c <= 13'd31) begin
           aoe_hit_c = 1'b1;
           aoe_rgb_c = 12'h6EF;
         end
 
-        // Stunned spinning stars above head
+        // Stunned spinning stars above 64x64 head
         if (!aoe_hit_c && state.heroes[h].stunned &&
-            wy_s1 + 12'd28 >= state.heroes[h].y && wy_s1 + 12'd24 < state.heroes[h].y &&
-            ((wx_s1 + 12'd8 >= state.heroes[h].x && wx_s1 <= state.heroes[h].x + 12'd8) &&
+            wy_s1 + 12'd44 >= hy_v && wy_s1 + 12'd40 < hy_v &&
+            ((wx_s1 + 12'd12 >= hx_v && wx_s1 <= hx_v + 12'd12) &&
              ((wx_s1[2:0] ^ state.frame_seq[4:2]) < 3'd2))) begin
           aoe_hit_c = 1'b1;
           aoe_rgb_c = 12'hFF3;
         end
 
-        // 1P Wang Attack & Skill Visual Effects
+        // 1P Wang Attack & Skill Visual Effects (including 3rd-hit primed glow & empowered cleave!)
         if (h == 0 && !aoe_hit_c) begin
           if (state.heroes[0].anim_state == ANIM_AA) begin
-            // Directional melee slash arc in front of Wang (toward facing_dir)
+            // Directional melee slash arc in front of Wang (flipped properly for 2P view!)
             case (state.heroes[0].facing_dir)
-              DIR_N, DIR_NE, DIR_NW: slash_side_c = (wy_s1 <= state.heroes[0].y);
-              DIR_S, DIR_SE, DIR_SW: slash_side_c = (wy_s1 >= state.heroes[0].y);
-              DIR_E:                 slash_side_c = (wx_s1 >= state.heroes[0].x);
-              default:               slash_side_c = (wx_s1 <= state.heroes[0].x);
+              DIR_N, DIR_NE, DIR_NW: slash_side_c = VIEW_FLIP ? (wy_s1 >= hy_v) : (wy_s1 <= hy_v);
+              DIR_S, DIR_SE, DIR_SW: slash_side_c = VIEW_FLIP ? (wy_s1 <= hy_v) : (wy_s1 >= hy_v);
+              DIR_E:                 slash_side_c = VIEW_FLIP ? (wx_s1 <= hx_v) : (wx_s1 >= hx_v);
+              default:               slash_side_c = VIEW_FLIP ? (wx_s1 >= hx_v) : (wx_s1 <= hx_v);
             endcase
-            if (slash_side_c && hfx_d_c >= 13'd22 && hfx_d_c <= 13'd38 &&
-                ((wx_s1[1] ^ wy_s1[1] ^ state.frame_seq[1]) || hfx_d_c >= 13'd33)) begin
+            if (state.heroes[0].respawn_sec[1:0] == 2'd0) begin
+              // Empowered 3rd-hit golden fire cleave!
+              if (slash_side_c && hfx_d_c >= 13'd28 && hfx_d_c <= 13'd52 &&
+                  ((wx_s1[1] ^ wy_s1[1] ^ state.frame_seq[1]) || hfx_d_c >= 13'd45)) begin
+                aoe_hit_c = 1'b1;
+                aoe_rgb_c = (hfx_d_c >= 13'd45) ? 12'hFF5 : 12'hF81;
+              end
+            end else if (slash_side_c && hfx_d_c >= 13'd30 && hfx_d_c <= 13'd46 &&
+                         ((wx_s1[1] ^ wy_s1[1] ^ state.frame_seq[1]) || hfx_d_c >= 13'd41)) begin
               aoe_hit_c = 1'b1;
-              aoe_rgb_c = (hfx_d_c >= 13'd33) ? 12'hFFF : 12'h5EF;
+              aoe_rgb_c = (hfx_d_c >= 13'd41) ? 12'hFFF : 12'h5EF;
             end
           end else if (state.heroes[0].anim_state == ANIM_LMB_CAST) begin
-            // 匯流排衝撞 golden speed shockwave aura
-            if (hfx_d_c >= 13'd17 && hfx_d_c <= 13'd28 && ((wx_s1[1] ^ wy_s1[1]) || hfx_d_c >= 13'd24)) begin
+            // 匯流排衝撞 golden speed shockwave aura + trailing flare
+            if (hfx_d_c >= 13'd26 && hfx_d_c <= 13'd38 && ((wx_s1[1] ^ wy_s1[1]) || hfx_d_c >= 13'd33)) begin
               aoe_hit_c = 1'b1;
               aoe_rgb_c = state.frame_seq[1] ? 12'hFD2 : 12'hF81;
             end
           end else if (state.heroes[0].anim_state == ANIM_RMB_CAST) begin
             // 計算機解構 fiery pulse wave
-            if (hfx_d_c >= 13'd24 && hfx_d_c <= 13'd32) begin
+            if (hfx_d_c >= 13'd30 && hfx_d_c <= 13'd38) begin
               aoe_hit_c = 1'b1;
               aoe_rgb_c = 12'hF62;
             end
           end else if (state.heroes[0].anim_state == ANIM_MMB_CAST) begin
-            // 停機 electric cyan shockwave ring
-            if (hfx_d_c >= 13'd26 && hfx_d_c <= 13'd36) begin
+            // 停機 dual electric cyan EMP shockwave ring
+            if ((hfx_d_c >= 13'd32 && hfx_d_c <= 13'd40) || (hfx_d_c >= 13'd46 && hfx_d_c <= 13'd50 && (wx_s1[1] ^ wy_s1[1]))) begin
               aoe_hit_c = 1'b1;
-              aoe_rgb_c = 12'h2FF;
+              aoe_rgb_c = (hfx_d_c >= 13'd46) ? 12'hFFF : 12'h2FF;
             end
+          end else if (state.heroes[0].respawn_sec[1:0] == 2'd2 &&
+                       hfx_d_c >= 13'd24 && hfx_d_c <= 13'd27 && (wx_s1[1] ^ wy_s1[1] ^ state.frame_seq[2])) begin
+            // Primed 3rd-hit golden spark ring warning
+            aoe_hit_c = 1'b1;
+            aoe_rgb_c = 12'hFD2;
           end
         end
 
-        // 2P Yang Attack & Skill Muzzle Flash Visual Effects
+        // 2P Yang Attack, Charge Focus Ring, Reload, Haste & Skill Visual Effects
         if (h == 1 && !aoe_hit_c) begin
-          if ((state.heroes[1].anim_state == ANIM_AA || state.heroes[1].anim_state == ANIM_LMB_CAST ||
-               state.heroes[1].anim_state == ANIM_RMB_CAST || state.heroes[1].anim_state == ANIM_MMB_CAST) &&
-              hfx_d_c >= 13'd15 && hfx_d_c <= 13'd24) begin
+          if (state.heroes[1].anim_state == ANIM_LMB_CHARGE) begin
+            // Shrinking "死亡綻放" sniper charge focus ring around Yang
+            if (hfx_d_c + 13'd2 >= (13'd20 + {8'd0, state.heroes[1].respawn_sec}) &&
+                hfx_d_c <= (13'd22 + {8'd0, state.heroes[1].respawn_sec})) begin
+              aoe_hit_c = 1'b1;
+              aoe_rgb_c = (state.heroes[1].respawn_sec <= 5'd6) ? 12'hFF8 : 12'hF4A;
+            end
+          end else if (state.heroes[1].anim_state == ANIM_MMB_CAST &&
+                       ((hfx_d_c >= 13'd22 && hfx_d_c <= 13'd25) || (hfx_d_c >= 13'd31 && hfx_d_c <= 13'd34))) begin
+            // 舜人 dual blink starburst rings
             aoe_hit_c = 1'b1;
-            aoe_rgb_c = (state.heroes[1].anim_state == ANIM_LMB_CAST) ? 12'h4FF :
-                        (state.heroes[1].anim_state == ANIM_RMB_CAST) ? 12'hD4F :
-                        (state.heroes[1].anim_state == ANIM_MMB_CAST) ? 12'hFFF : 12'hFF4;
+            aoe_rgb_c = (hfx_d_c >= 13'd31) ? 12'h6EF : 12'hFFF;
+          end else if ((state.heroes[1].anim_state == ANIM_AA || state.heroes[1].anim_state == ANIM_LMB_CAST ||
+                        state.heroes[1].anim_state == ANIM_RMB_CAST) &&
+                       hfx_d_c >= 13'd24 && hfx_d_c <= 13'd34) begin
+            aoe_hit_c = 1'b1;
+            aoe_rgb_c = (state.heroes[1].anim_state == ANIM_LMB_CAST) ? ((hfx_d_c >= 13'd30) ? 12'hF3A : 12'h4FF) :
+                        (state.heroes[1].anim_state == ANIM_RMB_CAST) ? 12'hD4F : 12'hFF4;
+          end else if (state.heroes[1].reloading && hfx_d_c >= 13'd25 && hfx_d_c <= 13'd28 &&
+                       ((wx_s1[2] ^ wy_s1[2] ^ state.frame_seq[2]))) begin
+            // 排隊理論 rotating amber reload ring
+            aoe_hit_c = 1'b1;
+            aoe_rgb_c = 12'hFA2;
+          end else if (state.heroes[1].hasted && hfx_d_c >= 13'd26 && hfx_d_c <= 13'd30 &&
+                       wy_s1 >= hy_v + 12'd8 && (wx_s1[1] ^ state.frame_seq[1])) begin
+            // 指數退避 cyan haste speed streaks at feet
+            aoe_hit_c = 1'b1;
+            aoe_rgb_c = 12'h4FF;
           end
         end
       end
     end
 
-    // Yang LMB Charge Warning Laser + AoV-Style Directional Skillshot Arrow Indicator
-    // Arrow aligns 100% with the exact dir32 skill travel vector & 140 px fixed range!
-    yang_laser_box_c = state.heroes[1].alive && (state.heroes[1].anim_state == ANIM_LMB_CHARGE) &&
-                       ((wx_s1 >= laser_sx && wx_s1 <= laser_ex) || (wx_s1 >= laser_ex && wx_s1 <= laser_sx)) &&
-                       ((wy_s1 >= laser_sy && wy_s1 <= laser_ey) || (wy_s1 >= laser_ey && wy_s1 <= laser_sy));
+    // Yang LMB "森圖爾特的死亡綻放" Locked 320px Converging Sniper Charge + AoV Aim Arrow
+    ychg_active_c   = state.heroes[1].alive && (state.heroes[1].anim_state == ANIM_LMB_CHARGE) &&
+                      ((VIEWER_IDX == 1'b1) || state.heroes[1].revealed);
+    ychg_rem_c      = state.heroes[1].respawn_sec;
+    ychg_rail_w_c   = 10'd7 + {5'd0, ychg_rem_c}; // narrows smoothly from ±34px down to ±8px!
+    ychg_dx_s       = $signed({1'b0, wx_s1}) - $signed({1'b0, laser_sx});
+    ychg_dy_s       = $signed({1'b0, wy_s1}) - $signed({1'b0, laser_sy});
+    ychg_in_box_c   = ychg_active_c && (ychg_dx_s >= -13'sd360 && ychg_dx_s <= 13'sd360) &&
+                                       (ychg_dy_s >= -13'sd360 && ychg_dy_s <= 13'sd360);
+    ychg_p1_s       = $signed(ychg_dx_s[10:0]) * ychg_ux_r;
+    ychg_p2_s       = $signed(ychg_dy_s[10:0]) * ychg_uy_r;
+    ychg_p3_s       = $signed(ychg_dx_s[10:0]) * ychg_uy_r;
+    ychg_p4_s       = $signed(ychg_dy_s[10:0]) * ychg_ux_r;
+    ychg_along_s    = ychg_p1_s + ychg_p2_s;
+    ychg_perp_s     = ychg_p3_s - ychg_p4_s;
+    ychg_perp_abs_c = (ychg_perp_s < 18'sd0) ? (-ychg_perp_s) : ychg_perp_s;
+    ychg_l_px       = ychg_along_s[14:5];
+    ychg_p_px       = ychg_perp_abs_c[14:5];
+    ychg_rail_d_c   = (ychg_p_px >= ychg_rail_w_c) ? (ychg_p_px - ychg_rail_w_c) : (ychg_rail_w_c - ychg_p_px);
 
-    ln_px = wx_s1; ln_py = wy_s1;
-    ln_sx = laser_sx; ln_sy = laser_sy;
-    ln_ex = laser_ex; ln_ey = laser_ey;
-    cross_prod_c =
-      ($signed({1'b0, ln_px}) - $signed({1'b0, ln_sx})) * ($signed({1'b0, ln_ey}) - $signed({1'b0, ln_sy})) -
-      ($signed({1'b0, ln_py}) - $signed({1'b0, ln_sy})) * ($signed({1'b0, ln_ex}) - $signed({1'b0, ln_sx}));
-
-    aim_dx_s       = $signed({1'b0, wx_s1}) - $signed({1'b0, state.heroes[VIEWER_IDX].x});
-    aim_dy_s       = $signed({1'b0, wy_s1}) - $signed({1'b0, state.heroes[VIEWER_IDX].y});
-    aim_in_box_c   = state.heroes[VIEWER_IDX].alive && (self_ring_d_c <= 13'd144);
+    aim_dx_s       = $signed({1'b0, wx_s1}) - $signed({1'b0, self_x_v});
+    aim_dy_s       = $signed({1'b0, wy_s1}) - $signed({1'b0, self_y_v});
+    aim_in_box_c   = state.heroes[VIEWER_IDX].alive && (self_ring_d_c <= 13'd144) &&
+                     !(VIEWER_IDX == 1'b1 && state.heroes[1].anim_state == ANIM_LMB_CHARGE);
     aim_p1_s       = $signed(aim_dx_s[8:0]) * aim_ux_r;
     aim_p2_s       = $signed(aim_dy_s[8:0]) * aim_uy_r;
     aim_p3_s       = $signed(aim_dx_s[8:0]) * aim_uy_r;
@@ -810,9 +1224,27 @@ module vga_renderer #(
     aim_l_px       = aim_along_s[12:5];
     aim_p_px       = aim_perp_abs_c[12:5];
 
-    if (!aoe_hit_c && yang_laser_box_c && cross_prod_c > -26'sd1200 && cross_prod_c < 26'sd1200) begin
-      aoe_hit_c = 1'b1;
-      aoe_rgb_c = state.frame_seq[2] ? 12'hF22 : 12'hFA2;
+    if (!aoe_hit_c && ychg_in_box_c && ychg_along_s >= 18'sd0 && ychg_l_px >= 10'd14 && ychg_l_px <= 10'd324) begin
+      if (ychg_l_px >= 10'd316 && ychg_p_px <= 10'd10) begin
+        // Target-lock end crossbar
+        aoe_hit_c = 1'b1;
+        aoe_rgb_c = 12'hFF6;
+      end else if (ychg_l_px <= 10'd320 && ychg_p_px <= 10'd1) begin
+        // High-energy laser centerline with racing charge pulses!
+        aoe_hit_c = 1'b1;
+        if (((ychg_l_px[7:0] - {state.frame_seq[4:0], 2'b0}) & 8'h1F) < 8'd5)
+          aoe_rgb_c = 12'hFF9;
+        else
+          aoe_rgb_c = (ychg_rem_c <= 5'd8) ? 12'hFFF : 12'hF44;
+      end else if (ychg_rail_d_c <= 10'd1 && ychg_l_px <= 10'd320) begin
+        // Converging crimson/gold outer sniper lock rails
+        aoe_hit_c = 1'b1;
+        aoe_rgb_c = (ychg_rem_c <= 5'd6) ? 12'hFF8 : 12'hF25;
+      end else if (ychg_l_px <= 10'd320 && ychg_p_px <= 10'd7 && (wx_s1[0] ^ wy_s1[0])) begin
+        // Translucent kill corridor
+        aoe_hit_c = 1'b1;
+        aoe_rgb_c = (ychg_rem_c <= 5'd8) ? 12'hD23 : 12'h912;
+      end
     end else if (!aoe_hit_c && aim_in_box_c && aim_along_s >= 17'sd0) begin
       if (aim_l_px >= 8'd18 && aim_l_px < 8'd116 && aim_p_px <= 8'd15) begin
         // Shaft corridor: bright cyan edges + glowing center spear + diamond emblem + dithered translucent fill
@@ -844,44 +1276,101 @@ module vga_renderer #(
     end
 
     // ------------------------------------------------------------------------
-    // Priority 1: 12 Projectiles (color-coded by skill/type)
+    // Priority 1: 8 Projectiles (shared directional beam projector for Yang LMB/RMB!)
     // ------------------------------------------------------------------------
     for (int p = 0; p < MAX_PROJECTILES; p++) begin
-      if (!spr_hit_c && state.projs[p].active &&
-          wx_s1 + 12'd8 >= state.projs[p].x && wx_s1 < state.projs[p].x + 12'd8 &&
-          wy_s1 + 12'd8 >= state.projs[p].y && wy_s1 < state.projs[p].y + 12'd8) begin
-        if (state.projs[p].ptype == PROJ_YANG_LMB || state.projs[p].ptype == PROJ_YANG_RMB ||
-            state.projs[p].ptype == PROJ_TOWER) begin
-          if (!aoe_hit_c && in_range(wx_s1, wy_s1, state.projs[p].x, state.projs[p].y, 12'd5)) begin
-            aoe_hit_c = 1'b1;
-            aoe_rgb_c = (state.projs[p].ptype == PROJ_YANG_LMB) ? 12'h4FF :
-                        (state.projs[p].ptype == PROJ_YANG_RMB) ? 12'hD4F :
-                        (state.projs[p].owner_team == TEAM_1P)  ? 12'h3AF : 12'hF42;
+      px_v = to_vx(state.projs[p].x);
+      py_v = to_vy(state.projs[p].y);
+      pbeam_adx_c = (wx_s1 >= px_v) ? (wx_s1 - px_v) : (px_v - wx_s1);
+      pbeam_ady_c = (wy_s1 >= py_v) ? (wy_s1 - py_v) : (py_v - wy_s1);
+      if (state.projs[p].active) begin
+        if (state.projs[p].ptype == PROJ_YANG_LMB && !pbeam_hit_c &&
+            pbeam_adx_c <= 13'd44 && pbeam_ady_c <= 13'd44) begin
+          pbeam_hit_c    = 1'b1;
+          pbeam_is_lmb_c = 1'b1;
+          pbeam_dx_s     = $signed({1'b0, wx_s1}) - $signed({1'b0, px_v});
+          pbeam_dy_s     = $signed({1'b0, wy_s1}) - $signed({1'b0, py_v});
+          pbeam_dir_c    = VIEW_FLIP ? (state.projs[p].dir_angle ^ 5'd16) : state.projs[p].dir_angle;
+        end else if (state.projs[p].ptype == PROJ_YANG_RMB && !pbeam_hit_c &&
+                     pbeam_adx_c <= 13'd24 && pbeam_ady_c <= 13'd24) begin
+          pbeam_hit_c    = 1'b1;
+          pbeam_is_lmb_c = 1'b0;
+          pbeam_dx_s     = $signed({1'b0, wx_s1}) - $signed({1'b0, px_v});
+          pbeam_dy_s     = $signed({1'b0, wy_s1}) - $signed({1'b0, py_v});
+          pbeam_dir_c    = VIEW_FLIP ? (state.projs[p].dir_angle ^ 5'd16) : state.projs[p].dir_angle;
+        end else if (!spr_hit_c && pbeam_adx_c <= 13'd8 && pbeam_ady_c <= 13'd8 &&
+                     wx_s1 + 12'd8 >= px_v && wx_s1 < px_v + 12'd8 &&
+                     wy_s1 + 12'd8 >= py_v && wy_s1 < py_v + 12'd8) begin
+          if (state.projs[p].ptype == PROJ_TOWER) begin
+            if (!aoe_hit_c && in_range(wx_s1, wy_s1, px_v, py_v, 12'd6)) begin
+              aoe_hit_c = 1'b1;
+              aoe_rgb_c = in_range(wx_s1, wy_s1, px_v, py_v, 12'd3) ? 12'hFFF :
+                          ((state.projs[p].owner_team == TEAM_1P) ? 12'h3AF : 12'hF42);
+            end
+          end else if (state.projs[p].ptype != PROJ_YANG_LMB && state.projs[p].ptype != PROJ_YANG_RMB) begin
+            spr_hit_c  = 1'b1;
+            spr_mode_c = 2'd2;
+            spr_slot_c = 5'd1; // Procedural Projectile
+            spr_pal_c  = 3'd0;
+            spr_tint_c = 2'd0;
+            spr_px_x_c = {2'd0, wx_s1[3:0] + 4'd8 - px_v[3:0]};
+            spr_px_y_c = {2'd0, wy_s1[3:0] + 4'd8 - py_v[3:0]};
+            spr_team_c = state.projs[p].owner_team;
           end
-        end else begin
-          spr_hit_c  = 1'b1;
-          spr_id_c   = 4'd10;
-          spr_px_x_c = wx_s1 + 12'd8 - state.projs[p].x;
-          spr_px_y_c = wy_s1 + 12'd8 - state.projs[p].y;
-          spr_team_c = state.projs[p].owner_team;
+        end
+      end
+    end
+
+    // Single shared directional projector outside loop (zero LUT duplication!)
+    if (pbeam_hit_c) begin
+      pbeam_ux_s       = dir32_cos_q5(pbeam_dir_c);
+      pbeam_uy_s       = dir32_sin_q5(pbeam_dir_c);
+      pbeam_along_s    = (pbeam_dx_s * pbeam_ux_s) + (pbeam_dy_s * pbeam_uy_s);
+      pbeam_perp_s     = (pbeam_dx_s * pbeam_uy_s) - (pbeam_dy_s * pbeam_ux_s);
+      pbeam_perp_abs_c = (pbeam_perp_s < 14'sd0) ? (-pbeam_perp_s) : pbeam_perp_s;
+      pbeam_l_px       = pbeam_along_s[13:5];
+      pbeam_p_px       = pbeam_perp_abs_c[12:5];
+      if (pbeam_is_lmb_c) begin
+        // 死亡綻放 piercing sniper beam (~54 px long x 14 px wide, blazing white-cyan-magenta!)
+        if (pbeam_l_px >= -9'sd42 && pbeam_l_px <= 9'sd12 && pbeam_p_px <= 8'd7) begin
+          if (pbeam_l_px >= -9'sd28 && pbeam_l_px <= 9'sd10 && pbeam_p_px <= 8'd2) begin
+            aoe_hit_c = 1'b1; aoe_rgb_c = 12'hFFF;
+          end else if (pbeam_l_px >= -9'sd36 && pbeam_p_px <= 8'd5) begin
+            aoe_hit_c = 1'b1; aoe_rgb_c = 12'h4FF;
+          end else if (pbeam_l_px >= -9'sd30 || (wx_s1[0] ^ wy_s1[0])) begin
+            aoe_hit_c = 1'b1; aoe_rgb_c = 12'hF3A;
+          end
+        end
+      end else begin
+        // 指數退避 violet slow-dart (24 px x 10 px)
+        if (pbeam_l_px >= -9'sd16 && pbeam_l_px <= 9'sd8 && pbeam_p_px <= 8'd5) begin
+          if (pbeam_l_px >= -9'sd8 && pbeam_l_px <= 9'sd6 && pbeam_p_px <= 8'd1) begin
+            aoe_hit_c = 1'b1; aoe_rgb_c = 12'hFFF;
+          end else if (pbeam_l_px >= -9'sd10 && pbeam_p_px <= 8'd4) begin
+            aoe_hit_c = 1'b1; aoe_rgb_c = 12'hD4F;
+          end else if (wx_s1[0] ^ wy_s1[0]) begin
+            aoe_hit_c = 1'b1; aoe_rgb_c = 12'h82F;
+          end
         end
       end
     end
 
     // ------------------------------------------------------------------------
-    // Priority 2: 2 Heroes (32x32 + Exact HP/MaxHP Bar + Level Badge + Stealth)
+    // Priority 2: 2 Heroes (64x64 8b BRAM + Exact HP/MaxHP Bar + Level Badge)
     // ------------------------------------------------------------------------
     for (int h = 0; h < NUM_HEROES; h++) begin
+      hx_v = to_vx(state.heroes[h].x);
+      hy_v = to_vy(state.heroes[h].y);
       hvis_c = state.heroes[h].alive && ((h == VIEWER_IDX) || state.heroes[h].revealed);
       h_is_stealthed_c = (h == VIEWER_IDX) && (state.heroes[h].bush_id != 3'd0) && !state.heroes[h].revealed;
 
       if (hvis_c) begin
-        // Hero Level Badge (1..15) immediately to the left of overhead HP bar (#9)
+        // Hero Level Badge (1..15) immediately to the left of overhead HP bar
         if (!hpbar_hit_c &&
-            wx_s1 + 12'd28 >= state.heroes[h].x && wx_s1 + 12'd18 < state.heroes[h].x &&
-            wy_s1 + 12'd24 >= state.heroes[h].y && wy_s1 + 12'd17 < state.heroes[h].y) begin
-          lv_dx_c   = wx_s1 + 12'd28 - state.heroes[h].x; // 0..9
-          lv_dy_c   = wy_s1 + 12'd24 - state.heroes[h].y; // 0..6
+            wx_s1 + 12'd28 >= hx_v && wx_s1 + 12'd18 < hx_v &&
+            wy_s1 + 12'd40 >= hy_v && wy_s1 + 12'd33 < hy_v) begin
+          lv_dx_c   = wx_s1 + 12'd28 - hx_v; // 0..9
+          lv_dy_c   = wy_s1 + 12'd40 - hy_v; // 0..6
           lv_val_c  = (state.heroes[h].level == 4'd0) ? 4'd1 : state.heroes[h].level;
           lv_tens_c = (lv_val_c >= 4'd10);
           lv_ones_c = lv_tens_c ? (lv_val_c - 4'd10) : lv_val_c;
@@ -902,29 +1391,41 @@ module vga_renderer #(
           end
         end
 
-        // Exact cur_hp / current-level max_hp Overhead Bar (#1)
+        // Exact cur_hp / current-level max_hp Overhead Bar (32px centered above 64x64 head)
         if (!hpbar_hit_c &&
-            wx_s1 + 12'd16 >= state.heroes[h].x && wx_s1 < state.heroes[h].x + 12'd16 &&
-            wy_s1 + 12'd22 >= state.heroes[h].y && wy_s1 + 12'd18 < state.heroes[h].y) begin
-          hbx_c       = wx_s1 + 12'd16 - state.heroes[h].x;
+            wx_s1 + 12'd16 >= hx_v && wx_s1 < hx_v + 12'd16 &&
+            wy_s1 + 12'd38 >= hy_v && wy_s1 + 12'd34 < hy_v) begin
+          hbx_c       = {1'b0, wx_s1[4:0] + 5'd16 - hx_v[4:0]};
           hpbar_hit_c = 1'b1;
           hpbar_rgb_c = (state.heroes[h].hp > 14'd0 && hbx_c[4:1] <= h_hp_q4_r[h]) ?
                         ((h == VIEWER_IDX) ? 12'h2E4 : 12'hF33) : 12'h222;
           if (state.heroes[h].shield > 12'd0 && hbx_c[4:1] >= 4'd13) hpbar_rgb_c = 12'hEEF;
         end
 
-        // Hero Sprite (checkerboard stealth tint when viewer is hidden in bush!)
+        // 64x64 Hero Sprite (9 poses + zero-cost hardware horizontal mirror for West!)
         if (!spr_hit_c &&
-            wx_s1 + 12'd16 >= state.heroes[h].x && wx_s1 < state.heroes[h].x + 12'd16 &&
-            wy_s1 + 12'd16 >= state.heroes[h].y && wy_s1 < state.heroes[h].y + 12'd16) begin
+            wx_s1 + 12'd32 >= hx_v && wx_s1 < hx_v + 12'd32 &&
+            wy_s1 + 12'd32 >= hy_v && wy_s1 < hy_v + 12'd32) begin
           if (!h_is_stealthed_c || (wx_s1[0] ^ wy_s1[0])) begin
-            hx_c          = wx_s1 + 12'd16 - state.heroes[h].x;
-            hy_c          = wy_s1 + 12'd16 - state.heroes[h].y;
+            hx_c   = wx_s1 + 12'd32 - hx_v;
+            hy_c   = wy_s1 + 12'd32 - hy_v;
+            vdir_c = VIEW_FLIP ? (state.heroes[h].facing_dir ^ 3'd4) : state.heroes[h].facing_dir;
+            if (vdir_c == DIR_N)      h_row_c = 4'd3; // Back
+            else if (vdir_c == DIR_S) h_row_c = 4'd0; // Front
+            else                      h_row_c = 4'd6; // Side (flip when West)
+            h_col_c = (state.heroes[h].anim_state == ANIM_IDLE ||
+                       state.heroes[h].anim_state == ANIM_STUNNED ||
+                       state.heroes[h].anim_state == ANIM_RELOAD) ? 2'd0 :
+                      (state.frame_seq[4:3] == 2'd0) ? 2'd1 :
+                      (state.frame_seq[4:3] == 2'd2) ? 2'd2 : 2'd0;
             spr_hit_c     = 1'b1;
             spr_stealth_c = h_is_stealthed_c;
-            spr_id_c      = (h == 0) ? 4'd0 : 4'd1;
-            spr_px_x_c    = hx_c[4:1];
-            spr_px_y_c    = hy_c[4:1];
+            spr_mode_c    = 2'd0;
+            spr_slot_c    = ((h == 0) ? 5'd0 : 5'd9) + {1'b0, h_row_c} + {3'd0, h_col_c};
+            spr_pal_c     = (h == 0) ? 3'd0 : 3'd1;
+            spr_tint_c    = 2'd0;
+            spr_px_x_c    = (vdir_c == DIR_W || vdir_c == DIR_NW || vdir_c == DIR_SW) ? (6'd63 - hx_c) : hx_c;
+            spr_px_y_c    = hy_c;
             spr_team_c    = (h == 0) ? TEAM_1P : TEAM_2P;
           end
         end
@@ -932,140 +1433,173 @@ module vga_renderer #(
     end
 
     // ------------------------------------------------------------------------
-    // Priority 3: dyy Boss & dyy Vanguard
-    // ------------------------------------------------------------------------
-    if (!spr_hit_c && state.boss.alive &&
-        wx_s1 + 12'd16 >= state.boss.x && wx_s1 < state.boss.x + 12'd16 &&
-        wy_s1 + 12'd16 >= state.boss.y && wy_s1 < state.boss.y + 12'd16) begin
-      hx_c       = wx_s1 + 12'd16 - state.boss.x;
-      hy_c       = wy_s1 + 12'd16 - state.boss.y;
-      spr_hit_c  = 1'b1;
-      spr_id_c   = 4'd7;
-      spr_px_x_c = hx_c[4:1];
-      spr_px_y_c = hy_c[4:1];
-      spr_team_c = TEAM_2P;
-    end
-    if (!hpbar_hit_c && state.boss.alive &&
-        wx_s1 + 12'd16 >= state.boss.x && wx_s1 < state.boss.x + 12'd16 &&
-        wy_s1 + 12'd22 >= state.boss.y && wy_s1 + 12'd18 < state.boss.y) begin
-      hbx_c       = wx_s1 + 12'd16 - state.boss.x;
-      hpbar_hit_c = 1'b1;
-      hpbar_rgb_c = (state.boss.hp > 14'd0 && hbx_c[4:1] <= state.boss.hp_ratio_q4) ? 12'hB3F : 12'h222;
-    end
-    if (!spr_hit_c && state.vanguard.active &&
-        wx_s1 + 12'd16 >= state.vanguard.x && wx_s1 < state.vanguard.x + 12'd16 &&
-        wy_s1 + 12'd16 >= state.vanguard.y && wy_s1 < state.vanguard.y + 12'd16) begin
-      hx_c       = wx_s1 + 12'd16 - state.vanguard.x;
-      hy_c       = wy_s1 + 12'd16 - state.vanguard.y;
-      spr_hit_c  = 1'b1;
-      spr_id_c   = 4'd8;
-      spr_px_x_c = hx_c[4:1];
-      spr_px_y_c = hy_c[4:1];
-      spr_team_c = state.vanguard.team;
-    end
-    if (!hpbar_hit_c && state.vanguard.active &&
-        wx_s1 + 12'd16 >= state.vanguard.x && wx_s1 < state.vanguard.x + 12'd16 &&
-        wy_s1 + 12'd22 >= state.vanguard.y && wy_s1 + 12'd18 < state.vanguard.y) begin
-      hbx_c       = wx_s1 + 12'd16 - state.vanguard.x;
-      hpbar_hit_c = 1'b1;
-      hpbar_rgb_c = (state.vanguard.hp > 14'd0 && hbx_c[4:1] <= state.vanguard.hp_ratio_q4) ?
-                    ((state.vanguard.team == VIEWER_TEAM) ? 12'h3BF : 12'hF83) : 12'h222;
-    end
-
-    // ------------------------------------------------------------------------
-    // Priority 4: 4 高為元 Towers (Exact HP/MaxHP Bar!)
-    // ------------------------------------------------------------------------
-    for (int t = 0; t < NUM_TOWERS; t++) begin
-      if (state.towers[t].alive) begin
-        if (!hpbar_hit_c &&
-            wx_s1 + 12'd16 >= TOWER_X[t] && wx_s1 < TOWER_X[t] + 12'd16 &&
-            wy_s1 + 12'd22 >= TOWER_Y[t] && wy_s1 + 12'd18 < TOWER_Y[t]) begin
-          hbx_c       = wx_s1 + 12'd16 - TOWER_X[t];
-          hpbar_hit_c = 1'b1;
-          hpbar_rgb_c = (state.towers[t].hp_div2 > 12'd0 && hbx_c[4:1] <= t_hp_q4_r[t]) ?
-                        ((t < 2) ? 12'h39F : 12'hF44) : 12'h222;
-        end
-        if (!spr_hit_c &&
-            wx_s1 + 12'd16 >= TOWER_X[t] && wx_s1 < TOWER_X[t] + 12'd16 &&
-            wy_s1 + 12'd16 >= TOWER_Y[t] && wy_s1 < TOWER_Y[t] + 12'd16) begin
-          hx_c       = wx_s1 + 12'd16 - TOWER_X[t];
-          hy_c       = wy_s1 + 12'd16 - TOWER_Y[t];
-          spr_hit_c  = 1'b1;
-          spr_id_c   = 4'd5;
-          spr_px_x_c = hx_c[4:1];
-          spr_px_y_c = hy_c[4:1];
-          spr_team_c = (t < 2) ? TEAM_1P : TEAM_2P;
-        end
-      end
-    end
-
-    // ------------------------------------------------------------------------
-    // Priority 5: 2 Nexuses (with Exact Overhead HP Bar)
-    // ------------------------------------------------------------------------
-    for (int n = 0; n < NUM_NEXUS; n++) begin
-      nex_x_c = (n == 0) ? NEXUS_1P_X : NEXUS_2P_X;
-      nex_y_c = (n == 0) ? NEXUS_1P_Y : NEXUS_2P_Y;
-      if (state.nexus_hp[n] > 12'd0) begin
-        if (!hpbar_hit_c &&
-            wx_s1 + 12'd16 >= nex_x_c && wx_s1 < nex_x_c + 12'd16 &&
-            wy_s1 + 12'd22 >= nex_y_c && wy_s1 + 12'd18 < nex_y_c) begin
-          hbx_c       = wx_s1 + 12'd16 - nex_x_c;
-          hpbar_hit_c = 1'b1;
-          hpbar_rgb_c = (hbx_c[4:1] <= n_hp_q4_r[n]) ? ((n == 0) ? 12'h28F : 12'hE33) : 12'h222;
-        end
-        if (!spr_hit_c &&
-            wx_s1 + 12'd16 >= nex_x_c && wx_s1 < nex_x_c + 12'd16 &&
-            wy_s1 + 12'd16 >= nex_y_c && wy_s1 < nex_y_c + 12'd16) begin
-          hx_c       = wx_s1 + 12'd16 - nex_x_c;
-          hy_c       = wy_s1 + 12'd16 - nex_y_c;
-          spr_hit_c  = 1'b1;
-          spr_id_c   = 4'd6;
-          spr_px_x_c = hx_c[4:1];
-          spr_px_y_c = hy_c[4:1];
-          spr_team_c = (n == 0) ? TEAM_1P : TEAM_2P;
-        end
-      end
-    end
-
-    // ------------------------------------------------------------------------
-    // Priority 6: 16 Minions (Sprite + Overhead HP Bar, No Numbers! #8)
+    // Priority 3: 16 Minions (32x32 12-bit Direct RGB444 BRAM + HP Bar)
     // ------------------------------------------------------------------------
     for (int m = 0; m < MAX_MINIONS; m++) begin
+      mx_v = to_vx(state.minions[m].x);
+      my_v = to_vy(state.minions[m].y);
       if (state.minions[m].active) begin
         if (!hpbar_hit_c &&
-            wx_s1 + 12'd8 >= state.minions[m].x && wx_s1 < state.minions[m].x + 12'd8 &&
-            wy_s1 + 12'd12 >= state.minions[m].y && wy_s1 + 12'd9 < state.minions[m].y) begin
-          mbx_c       = wx_s1 + 12'd8 - state.minions[m].x; // 0..15
+            wx_s1 + 12'd16 >= mx_v && wx_s1 < mx_v + 12'd16 &&
+            wy_s1 + 12'd20 >= my_v && wy_s1 + 12'd17 < my_v) begin
+          mbx_c       = wx_s1 + 12'd16 - mx_v; // 0..31
           hpbar_hit_c = 1'b1;
           hpbar_rgb_c = state.minions[m].knocked_up ? 12'hFF3 :
-                        (state.minions[m].hp > 12'd0 && mbx_c <= state.minions[m].hp_ratio_q4) ?
+                        (state.minions[m].hp > 12'd0 && mbx_c[4:1] <= state.minions[m].hp_ratio_q4) ?
                         ((state.minions[m].team == VIEWER_TEAM) ? 12'h3DF : 12'hF43) : 12'h222;
         end
         if (!spr_hit_c &&
-            wx_s1 + 12'd8 >= state.minions[m].x && wx_s1 < state.minions[m].x + 12'd8 &&
-            wy_s1 + 12'd8 >= state.minions[m].y && wy_s1 < state.minions[m].y + 12'd8) begin
+            wx_s1 + 12'd16 >= mx_v && wx_s1 < mx_v + 12'd16 &&
+            wy_s1 + 12'd16 >= my_v && wy_s1 < my_v + 12'd16) begin
+          mr_x_c = wx_s1 + 12'd16 - mx_v;
+          mr_y_c = wy_s1 + 12'd16 - my_v;
+          vdir_c = VIEW_FLIP ? (state.minions[m].facing_dir ^ 3'd4) : state.minions[m].facing_dir;
           spr_hit_c  = 1'b1;
-          spr_id_c   = (state.minions[m].mtype == MINION_MELEE)  ? 4'd2 :
-                       (state.minions[m].mtype == MINION_RANGED) ? 4'd3 : 4'd4;
-          spr_px_x_c = wx_s1 + 12'd8 - state.minions[m].x;
-          spr_px_y_c = wy_s1 + 12'd8 - state.minions[m].y;
+          spr_mode_c = 2'd1; // 12-bit direct RGB444 minion BRAM
+          spr_slot_c = {2'd0,
+                        (state.minions[m].team == TEAM_2P),
+                        (state.minions[m].mtype == MINION_MELEE)  ? {1'b0, state.frame_seq[3]} :
+                        (state.minions[m].mtype == MINION_RANGED) ? 2'd2 : 2'd3};
+          spr_pal_c  = 3'd0;
+          spr_tint_c = 2'd0;
+          spr_px_x_c = {1'b0, (vdir_c == DIR_W || vdir_c == DIR_NW || vdir_c == DIR_SW) ? (5'd31 - mr_x_c) : mr_x_c};
+          spr_px_y_c = {1'b0, mr_y_c};
           spr_team_c = state.minions[m].team;
         end
       end
     end
 
     // ------------------------------------------------------------------------
-    // Priority 7: 2 Medpacks
+    // Priority 4: Boss (64x64, visually shifted UP 12px in Caesar Pool) & Vanguard
+    // ------------------------------------------------------------------------
+    by_draw_c = (by_v >= 12'd12) ? (by_v - 12'd12) : 12'd0;
+    if (!spr_hit_c && state.boss.alive &&
+        wx_s1 + 12'd32 >= bx_v && wx_s1 < bx_v + 12'd32 &&
+        wy_s1 + 12'd32 >= by_draw_c && wy_s1 < by_draw_c + 12'd32) begin
+      hx_c       = wx_s1 + 12'd32 - bx_v;
+      hy_c       = wy_s1 + 12'd32 - by_draw_c;
+      spr_hit_c  = 1'b1;
+      spr_mode_c = 2'd0;
+      spr_slot_c = (state.boss.slam_telegraph || state.boss.hit_cnt == 2'd2) ? 5'd21 : 5'd20;
+      spr_pal_c  = 3'd3;
+      spr_tint_c = 2'd0;
+      spr_px_x_c = hx_c;
+      spr_px_y_c = hy_c;
+      spr_team_c = TEAM_2P;
+    end
+    if (!hpbar_hit_c && state.boss.alive &&
+        wx_s1 + 12'd16 >= bx_v && wx_s1 < bx_v + 12'd16 &&
+        wy_s1 + 12'd38 >= by_draw_c && wy_s1 + 12'd34 < by_draw_c) begin
+      hbx_c       = {1'b0, wx_s1[4:0] + 5'd16 - bx_v[4:0]};
+      hpbar_hit_c = 1'b1;
+      hpbar_rgb_c = (state.boss.hp > 14'd0 && hbx_c[4:1] <= state.boss.hp_ratio_q4) ? 12'hB3F : 12'h222;
+    end
+    if (!spr_hit_c && state.vanguard.active &&
+        wx_s1 + 12'd32 >= vx_v && wx_s1 < vx_v + 12'd32 &&
+        wy_s1 + 12'd32 >= vy_v && wy_s1 < vy_v + 12'd32) begin
+      hx_c       = wx_s1 + 12'd32 - vx_v;
+      hy_c       = wy_s1 + 12'd32 - vy_v;
+      vdir_c     = VIEW_FLIP ? (state.vanguard.facing_dir ^ 3'd4) : state.vanguard.facing_dir;
+      spr_hit_c  = 1'b1;
+      spr_mode_c = 2'd0;
+      spr_slot_c = state.frame_seq[4] ? 5'd21 : 5'd20;
+      spr_pal_c  = 3'd3;
+      spr_tint_c = (state.vanguard.team == TEAM_1P) ? 2'd1 : 2'd2;
+      spr_px_x_c = (vdir_c == DIR_W || vdir_c == DIR_NW || vdir_c == DIR_SW) ? (6'd63 - hx_c) : hx_c;
+      spr_px_y_c = hy_c;
+      spr_team_c = state.vanguard.team;
+    end
+    if (!hpbar_hit_c && state.vanguard.active &&
+        wx_s1 + 12'd16 >= vx_v && wx_s1 < vx_v + 12'd16 &&
+        wy_s1 + 12'd38 >= vy_v && wy_s1 + 12'd34 < vy_v) begin
+      hbx_c       = {1'b0, wx_s1[4:0] + 5'd16 - vx_v[4:0]};
+      hpbar_hit_c = 1'b1;
+      hpbar_rgb_c = (state.vanguard.hp > 14'd0 && hbx_c[4:1] <= state.vanguard.hp_ratio_q4) ?
+                    ((state.vanguard.team == VIEWER_TEAM) ? 12'h3BF : 12'hF83) : 12'h222;
+    end
+
+    // ------------------------------------------------------------------------
+    // Priority 5: 4 高為元 Towers (64x64 8b BRAM + Exact HP/MaxHP Bar!)
+    // ------------------------------------------------------------------------
+    for (int t = 0; t < NUM_TOWERS; t++) begin
+      tx_v = to_vx(TOWER_X[t]);
+      ty_v = to_vy(TOWER_Y[t]);
+      if (state.towers[t].alive) begin
+        if (!hpbar_hit_c &&
+            wx_s1 + 12'd16 >= tx_v && wx_s1 < tx_v + 12'd16 &&
+            wy_s1 + 12'd38 >= ty_v && wy_s1 + 12'd34 < ty_v) begin
+          hbx_c       = {1'b0, wx_s1[4:0] + 5'd16 - tx_v[4:0]};
+          hpbar_hit_c = 1'b1;
+          hpbar_rgb_c = (state.towers[t].hp_div2 > 12'd0 && hbx_c[4:1] <= t_hp_q4_r[t]) ?
+                        ((t < 2) ? 12'h39F : 12'hF44) : 12'h222;
+        end
+        if (!spr_hit_c &&
+            wx_s1 + 12'd32 >= tx_v && wx_s1 < tx_v + 12'd32 &&
+            wy_s1 + 12'd32 >= ty_v && wy_s1 < ty_v + 12'd32) begin
+          hx_c       = wx_s1 + 12'd32 - tx_v;
+          hy_c       = wy_s1 + 12'd32 - ty_v;
+          spr_hit_c  = 1'b1;
+          spr_mode_c = 2'd0;
+          spr_slot_c = (state.towers[t].ramp_stack > 2'd0 || (!state.towers[t].no_minion_dr && state.frame_seq[4])) ? 5'd19 : 5'd18;
+          spr_pal_c  = 3'd2;
+          spr_tint_c = 2'd0;
+          spr_px_x_c = hx_c;
+          spr_px_y_c = hy_c;
+          spr_team_c = (t < 2) ? TEAM_1P : TEAM_2P;
+        end
+      end
+    end
+
+    // ------------------------------------------------------------------------
+    // Priority 6: 2 Medpacks (16x16 procedural)
     // ------------------------------------------------------------------------
     for (int mp = 0; mp < NUM_MEDPACKS; mp++) begin
+      mpx_v = to_vx(MEDPACK_X[mp]);
+      mpy_v = to_vy(MEDPACK_Y[mp]);
       if (!spr_hit_c && state.medpack_active[mp] &&
-          wx_s1 + 12'd8 >= MEDPACK_X[mp] && wx_s1 < MEDPACK_X[mp] + 12'd8 &&
-          wy_s1 + 12'd8 >= MEDPACK_Y[mp] && wy_s1 < MEDPACK_Y[mp] + 12'd8) begin
+          wx_s1 + 12'd8 >= mpx_v && wx_s1 < mpx_v + 12'd8 &&
+          wy_s1 + 12'd8 >= mpy_v && wy_s1 < mpy_v + 12'd8) begin
         spr_hit_c  = 1'b1;
-        spr_id_c   = 4'd9;
-        spr_px_x_c = wx_s1 + 12'd8 - MEDPACK_X[mp];
-        spr_px_y_c = wy_s1 + 12'd8 - MEDPACK_Y[mp];
+        spr_mode_c = 2'd2;
+        spr_slot_c = 5'd0; // Procedural Medpack
+        spr_pal_c  = 3'd0;
+        spr_tint_c = 2'd0;
+        spr_px_x_c = {2'd0, wx_s1[3:0] + 4'd8 - mpx_v[3:0]};
+        spr_px_y_c = {2'd0, wy_s1[3:0] + 4'd8 - mpy_v[3:0]};
         spr_team_c = TEAM_1P;
+      end
+    end
+
+    // ------------------------------------------------------------------------
+    // Priority 7: 2 Nexuses (128x128 8b Opt 3 Crystal Shield + 64px HP Bar)
+    // ------------------------------------------------------------------------
+    for (int n = 0; n < NUM_NEXUS; n++) begin
+      nex_x_c = (n == 0) ? NEXUS_1P_X : NEXUS_2P_X;
+      nex_y_c = (n == 0) ? NEXUS_1P_Y : NEXUS_2P_Y;
+      nx_v    = to_vx(nex_x_c);
+      ny_v    = to_vy(nex_y_c);
+      if (state.nexus_hp[n] > 12'd0) begin
+        if (!hpbar_hit_c &&
+            wx_s1 + 12'd32 >= nx_v && wx_s1 < nx_v + 12'd32 &&
+            wy_s1 + 12'd68 >= ny_v && wy_s1 + 12'd64 < ny_v) begin
+          hbx_c       = wx_s1 + 12'd32 - nx_v; // 0..63
+          hpbar_hit_c = 1'b1;
+          hpbar_rgb_c = (hbx_c[5:2] <= n_hp_q4_r[n]) ? ((n == 0) ? 12'h28F : 12'hE33) : 12'h222;
+        end
+        if (!spr_hit_c &&
+            wx_s1 + 12'd64 >= nx_v && wx_s1 < nx_v + 12'd64 &&
+            wy_s1 + 12'd64 >= ny_v && wy_s1 < ny_v + 12'd64) begin
+          nex_rx_c   = wx_s1 + 12'd64 - nx_v; // 0..127
+          nex_ry_c   = wy_s1 + 12'd64 - ny_v; // 0..127
+          spr_hit_c  = 1'b1;
+          spr_mode_c = 2'd3; // 128x128 4-bit Nexus Opt 3
+          spr_slot_c = {2'd0, (state.nexus_hp[n] <= 12'd750), nex_ry_c[6], nex_rx_c[6]};
+          spr_pal_c  = 3'd4;
+          spr_tint_c = 2'd0;
+          spr_px_x_c = nex_rx_c[5:0];
+          spr_px_y_c = nex_ry_c[5:0];
+          spr_team_c = (n == 0) ? TEAM_1P : TEAM_2P;
+        end
       end
     end
 
@@ -1074,9 +1608,11 @@ module vga_renderer #(
     // ------------------------------------------------------------------------
     for (int k = 0; k < MAX_DMG_POPUPS; k++) begin
       if (!g_is_pop_c && state.dmg_popups[k].active) begin
-        pop_bx_c = state.dmg_popups[k].x + 12'd10;
-        pop_by_c = (state.dmg_popups[k].y > (12'd18 + {8'd0, state.dmg_popups[k].age, 1'b0})) ?
-                   (state.dmg_popups[k].y - 12'd18 - {8'd0, state.dmg_popups[k].age, 1'b0}) : 12'd0;
+        pop_x_v  = to_vx(state.dmg_popups[k].x);
+        pop_y_v  = to_vy(state.dmg_popups[k].y);
+        pop_bx_c = pop_x_v + 12'd10;
+        pop_by_c = (pop_y_v > (12'd18 + {8'd0, state.dmg_popups[k].age, 1'b0})) ?
+                   (pop_y_v - 12'd18 - {8'd0, state.dmg_popups[k].age, 1'b0}) : 12'd0;
         if (wx_s1 >= pop_bx_c && wx_s1 < pop_bx_c + 12'd20 &&
             wy_s1 >= pop_by_c && wy_s1 < pop_by_c + 12'd5) begin
           pop_rx_c   = wx_s1 - pop_bx_c; // 0..19 (5 chars * 4 px)
@@ -1111,7 +1647,7 @@ module vga_renderer #(
     // E. Blind Mask & Animated Pulsing Crosshair Cursor (#5)
     // ------------------------------------------------------------------------
     blind_c = state.heroes[VIEWER_IDX].blinded &&
-              (approx_dist(wx_s1, wy_s1, state.heroes[VIEWER_IDX].x, state.heroes[VIEWER_IDX].y) > WANG_MMB_VISION_PX);
+              (approx_dist(wx_s1, wy_s1, self_x_v, self_y_v) > WANG_MMB_VISION_PX);
 
     cur_dx_c  = (hc_s1 >= cursor_x) ? (hc_s1 - cursor_x) : (cursor_x - hc_s1);
     cur_dy_c  = (vc_s1 >= {1'b0, cursor_y}) ? (vc_s1 - {1'b0, cursor_y}) : ({1'b0, cursor_y} - vc_s1);
@@ -1231,10 +1767,12 @@ module vga_renderer #(
       end else begin
         mm_x_c         = hc_s1 - 10'd8;  // 0..63
         mm_y_c         = vc_s1 - 10'd24; // 0..95
+        mm_xw_c        = VIEW_FLIP ? (6'd63 - mm_x_c) : mm_x_c;
+        mm_yw_c        = VIEW_FLIP ? (7'd95 - mm_y_c) : mm_y_c;
         mm_same_bush_c = state.heroes[VIEWER_IDX].alive &&
                          (state.heroes[VIEWER_IDX].bush_id != 3'd0) &&
                          (mm_tile_s1 == T_BUSH) &&
-                         (calc_bush_id(T_BUSH, mm_x_c, mm_y_c) == state.heroes[VIEWER_IDX].bush_id);
+                         (calc_bush_id(T_BUSH, mm_xw_c, mm_yw_c) == state.heroes[VIEWER_IDX].bush_id);
         mm_vis_c       = mm_fb_s1[3] && ((mm_tile_s1 != T_BUSH) || mm_same_bush_c);
 
         // Priority: Allied/Enemy Hero > Both Teams Alive Towers/Nexus > Boss/Minions > Real Terrain
@@ -1255,9 +1793,13 @@ module vga_renderer #(
         end else begin
           unique case (mm_tile_s1)
             T_LANE_L, T_LANE_R, T_MID: hud_rgb_c = mm_vis_c ? 12'h986 : 12'h333;
+            T_LANE_CURB:               hud_rgb_c = mm_vis_c ? 12'h776 : 12'h223;
             T_BASE:                    hud_rgb_c = mm_vis_c ? 12'h789 : 12'h234;
-            T_SPRING:                  hud_rgb_c = mm_vis_c ? 12'h49C : 12'h246;
+            T_BASE_INLAY:              hud_rgb_c = mm_vis_c ? 12'h996 : 12'h332;
+            T_SPRING, T_SPRING_RIM:    hud_rgb_c = mm_vis_c ? 12'h49C : 12'h246;
             T_BUSH:                    hud_rgb_c = mm_vis_c ? 12'h3B4 : 12'h142;
+            T_BOSS_PIT:                hud_rgb_c = mm_vis_c ? 12'h648 : 12'h213;
+            T_STONE, T_STONE_WALL:     hud_rgb_c = mm_vis_c ? 12'h456 : 12'h223;
             default:                   hud_rgb_c = mm_vis_c ? 12'h233 : 12'h112;
           endcase
         end
@@ -1401,21 +1943,382 @@ module vga_renderer #(
     end
   end
 
-  // Register Stage 2 results
+  // --------------------------------------------------------------------------
+  // Stage 1b: Evangelion Comic Stage & Tutorial Card Sprite / Frame Generator
+  // (Active solely when intro_ui_s1 == 1; 0 impact on live gameplay rendering!)
+  // --------------------------------------------------------------------------
+  logic        i_spr_hit_c;
+  logic [1:0]  i_spr_mode_c;
+  logic [4:0]  i_spr_slot_c;
+  logic [2:0]  i_spr_pal_c;
+  logic [5:0]  i_spr_px_c, i_spr_py_c;
+  logic [8:0]  i_ph_x_c;
+  logic [7:0]  i_ph_y_c;
+  logic [11:0] i_bg_rgb_c;
+  logic        i_hover_r_c, i_hover_l_c;
+  logic [7:0]  i_sc_t_c;
+  logic [9:0]  i_wx_off_c, i_yx_off_c, i_w_x0_c, i_y_x0_c, i_ldx_c, i_ldy_c, i_ady_c;
+  logic [9:0]  i_prog_w_c, i_diag_c;
+  logic [1:0]  i_anim_col_c;
+  logic [12:0] i_sp_ring_d1_c, i_sp_ring_d2_c;
+  logic [11:0] i_sp_r_rad_c;
+
+  always_comb begin
+    i_spr_hit_c  = 1'b0;
+    i_spr_mode_c = 2'd0;
+    i_spr_slot_c = 5'd0;
+    i_spr_pal_c  = 3'd0;
+    i_spr_px_c   = 6'd0;
+    i_spr_py_c   = 6'd0;
+    i_ph_x_c     = 9'd0;
+    i_ph_y_c     = 8'd0;
+    i_bg_rgb_c   = 12'h000;
+    i_wx_off_c   = 10'd0;
+    i_yx_off_c   = 10'd0;
+    i_w_x0_c     = 10'd76;
+    i_y_x0_c     = 10'd436;
+    i_ldx_c      = 10'd0;
+    i_ldy_c      = 10'd0;
+    i_ady_c      = 10'd0;
+    i_diag_c     = hc_s1 + vc_s1;
+    i_anim_col_c = (intro_tick_s1[4:3] == 2'd0) ? 2'd1 : (intro_tick_s1[4:3] == 2'd2) ? 2'd2 : 2'd0;
+    // Exact frame-in-scene (0..239) for slide-in animations
+    if (comic_scene_s1 == 2'd0)      i_sc_t_c = intro_tick_s1[7:0];
+    else if (comic_scene_s1 == 2'd1) i_sc_t_c = intro_tick_s1 - 12'd240;
+    else if (comic_scene_s1 == 2'd2) i_sc_t_c = intro_tick_s1 - 12'd480;
+    else                             i_sc_t_c = intro_tick_s1 - 12'd720;
+
+    i_hover_r_c  = (in_comic_s1 ? (cursor_x >= 10'd500) : (cursor_x >= 10'd468)) &&
+                   (cursor_x <= 10'd624) && (cursor_y >= 9'd432) && (cursor_y <= 9'd468);
+    i_hover_l_c  = (!in_comic_s1 && self_tut_s1 > 3'd0) &&
+                   (cursor_x >= 10'd28 && cursor_x <= 10'd148 && cursor_y >= 9'd432 && cursor_y <= 9'd468);
+
+    // 960 -> ~600 px progress bar (13-bit sum prevents 4096 wraparound at t>=820!)
+    i_prog_w_c   = ({3'b0, intro_tick_s1[9:0]} + {1'b0, intro_tick_s1[9:0], 2'b0}) >> 3;
+    if (i_prog_w_c > 10'd592) i_prog_w_c = 10'd592;
+
+    if (intro_ui_s1) begin
+      // Top & bottom Evangelion NERV diagonal amber/black hazard bars
+      if (vc_s1 < 10'd8 || vc_s1 >= 10'd472) begin
+        i_bg_rgb_c = (((hc_s1 + vc_s1) & 10'd16) != 10'd0) ? 12'hE91 : 12'h111;
+      end else if (intro_cover_s1) begin
+        // --- INIT Cover Screen (press BTNC to start Comic Cutscene!) ---
+        i_bg_rgb_c = (hc_s1 < 10'd318) ? ((((hc_s1 - vc_s1 + {4'd0, intro_tick_s1[5:0]}) & 10'd31) < 10'd4) ? 12'h136 : 12'h012) :
+                     (hc_s1 > 10'd322) ? ((((hc_s1 + vc_s1 - {4'd0, intro_tick_s1[5:0]}) & 10'd31) < 10'd4) ? 12'h512 : 12'h201) :
+                                         12'hFD4;
+        // Title panel backdrop
+        if (hc_s1 >= 10'd36 && hc_s1 <= 10'd604 && vc_s1 >= 10'd16 && vc_s1 <= 10'd102) begin
+          if (hc_s1 < 10'd39 || hc_s1 > 10'd601 || vc_s1 < 10'd19 || vc_s1 > 10'd99)
+            i_bg_rgb_c = 12'hE91;
+          else
+            i_bg_rgb_c = 12'h102;
+        end
+        // Cover stage live sprites: 2x Wang vs 2x Yang + 128x128 Critical Nexus
+        if (hc_s1 >= 10'd64 && hc_s1 < 10'd192 && vc_s1 >= 10'd156 && vc_s1 < 10'd284) begin
+          i_ldx_c = hc_s1 - 10'd64; i_ldy_c = vc_s1 - 10'd156;
+          i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd0;
+          i_spr_slot_c = 5'd6 + {3'd0, i_anim_col_c};
+          i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+        end else if (hc_s1 >= 10'd448 && hc_s1 < 10'd576 && vc_s1 >= 10'd156 && vc_s1 < 10'd284) begin
+          i_ldx_c = hc_s1 - 10'd448; i_ldy_c = vc_s1 - 10'd156;
+          i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd1;
+          i_spr_slot_c = 5'd15 + {3'd0, i_anim_col_c};
+          i_spr_px_c = 6'd63 - i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+        end else if (hc_s1 >= 10'd256 && hc_s1 < 10'd384 && vc_s1 >= 10'd156 && vc_s1 < 10'd284) begin
+          i_ldx_c = hc_s1 - 10'd256; i_ldy_c = vc_s1 - 10'd156;
+          i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+          i_spr_slot_c = {2'd0, 1'b1, i_ldy_c[6], i_ldx_c[6]};
+          i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+        end
+        // Blinking framed CTA box for "按下 BTNC 鍵進入開場動畫"
+        if (hc_s1 >= 10'd136 && hc_s1 <= 10'd504 && vc_s1 >= 10'd350 && vc_s1 <= 10'd392) begin
+          if (hc_s1 < 10'd139 || hc_s1 > 10'd501 || vc_s1 < 10'd353 || vc_s1 > 10'd389)
+            i_bg_rgb_c = intro_tick_s1[4] ? 12'hFF5 : 12'hE91;
+          else
+            i_bg_rgb_c = intro_tick_s1[4] ? 12'h420 : 12'h210;
+        end
+      end else if (in_comic_s1) begin
+        // --- Comic Auto-Play Mode (Pages 0..3) ---
+        i_bg_rgb_c = 12'h001;
+        // Comic stage outer border (x=22..617, y=56..334)
+        if (hc_s1 >= 10'd22 && hc_s1 <= 10'd617 && vc_s1 >= 10'd56 && vc_s1 <= 10'd334) begin
+          if (hc_s1 < 10'd25 || hc_s1 > 10'd614 || vc_s1 < 10'd59 || vc_s1 > 10'd331) begin
+            i_bg_rgb_c = (comic_scene_s1 == 2'd1 || comic_scene_s1 == 2'd2) ? 12'hF43 : 12'hEEE;
+          end else begin
+            // Dramatic Manga backdrop + diagonal speedlines inside stage
+            unique case (comic_scene_s1)
+              2'd0:    i_bg_rgb_c = (((i_diag_c + {4'd0, intro_tick_s1[5:0]}) & 10'd31) < 10'd4) ? 12'h412 : 12'h101;
+              2'd1:    i_bg_rgb_c = (hc_s1[3] ^ vc_s1[3]) ? 12'h211 : 12'h100;
+              2'd2:    i_bg_rgb_c = (hc_s1 < 10'd319) ? ((((hc_s1 - vc_s1 + {4'd0, intro_tick_s1[5:0]}) & 10'd15) < 10'd3) ? 12'h136 : 12'h012) :
+                                    (hc_s1 > 10'd321) ? ((((hc_s1 + vc_s1 - {4'd0, intro_tick_s1[5:0]}) & 10'd15) < 10'd3) ? 12'h612 : 12'h201) : 12'hFF8;
+              default: i_bg_rgb_c = (((i_diag_c - {4'd0, intro_tick_s1[5:0]}) & 10'd31) < 10'd4) ? 12'h321 : 12'h112;
+            endcase
+
+            // Comic stage live sprites
+            if (comic_scene_s1 == 2'd0) begin
+              // Giant 2x Critical Nexus (256x256 @ x=192..447, y=67..322)
+              if (hc_s1 >= 10'd192 && hc_s1 < 10'd448 && vc_s1 >= 10'd67 && vc_s1 < 10'd323) begin
+                i_ldx_c = hc_s1 - 10'd192; i_ldy_c = vc_s1 - 10'd67;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                i_spr_slot_c = {2'd0, 1'b1, i_ldy_c[7], i_ldx_c[7]};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              // Left: 2x Tower (128x128 @ x=40..167, y=131..258)
+              end else if (hc_s1 >= 10'd40 && hc_s1 < 10'd168 && vc_s1 >= 10'd131 && vc_s1 < 10'd259) begin
+                i_ldx_c = hc_s1 - 10'd40; i_ldy_c = vc_s1 - 10'd131;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd2;
+                i_spr_slot_c = intro_tick_s1[4] ? 5'd19 : 5'd18;
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              // Right: 2x Calculus Boss (128x128 @ x=472..599, y=131..258)
+              end else if (hc_s1 >= 10'd472 && hc_s1 < 10'd600 && vc_s1 >= 10'd131 && vc_s1 < 10'd259) begin
+                i_ldx_c = hc_s1 - 10'd472; i_ldy_c = vc_s1 - 10'd131;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd3;
+                i_spr_slot_c = intro_tick_s1[5] ? 5'd21 : 5'd20;
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end
+            end else if (comic_scene_s1 == 2'd1) begin
+              // Scene 1: Native 1:1 320x256 Hardware BC1/DXT1 Real Handover Photo (x=160..479, y=67..322)
+              if (hc_s1 >= 10'd158 && hc_s1 <= 10'd481 && vc_s1 >= 10'd65 && vc_s1 <= 10'd324) begin
+                if (hc_s1 < 10'd160 || hc_s1 > 10'd479 || vc_s1 < 10'd67 || vc_s1 > 10'd322) begin
+                  i_bg_rgb_c = 12'hFD4; // Gold picture frame
+                end else begin
+                  i_ldx_c      = hc_s1 - 10'd160;
+                  i_ldy_c      = vc_s1 - 10'd67;
+                  i_spr_hit_c  = 1'b1;
+                  i_spr_mode_c = 2'd3;
+                  i_spr_pal_c  = 3'd5;
+                  i_ph_x_c     = i_ldx_c[8:0];
+                  i_ph_y_c     = i_ldy_c[7:0];
+                end
+              end
+              // Animated NERV red alert side accents
+              if (((hc_s1 >= 10'd48 && hc_s1 < 10'd132) || (hc_s1 >= 10'd508 && hc_s1 < 10'd592)) &&
+                  vc_s1 >= 10'd82 && vc_s1 < 10'd308 && (vc_s1[4] ^ intro_tick_s1[4])) begin
+                i_bg_rgb_c = 12'h911;
+              end
+            end else if (comic_scene_s1 == 2'd2) begin
+              // Scene 2: Animated Wang (left) vs Yang v3 (right, mirrored!) + Critical Nexus
+              i_w_x0_c = (i_sc_t_c < 8'd24) ? (10'd76 - {2'd0, (8'd24 - i_sc_t_c)}) : 10'd76;
+              i_y_x0_c = (i_sc_t_c < 8'd24) ? (10'd436 + {2'd0, (8'd24 - i_sc_t_c)}) : 10'd436;
+              if (hc_s1 >= i_w_x0_c && hc_s1 < i_w_x0_c + 10'd128 && vc_s1 >= 10'd131 && vc_s1 < 10'd259) begin
+                i_ldx_c = hc_s1 - i_w_x0_c; i_ldy_c = vc_s1 - 10'd131;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd0;
+                i_spr_slot_c = 5'd6 + {3'd0, i_anim_col_c};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end else if (hc_s1 >= i_y_x0_c && hc_s1 < i_y_x0_c + 10'd128 && vc_s1 >= 10'd131 && vc_s1 < 10'd259) begin
+                i_ldx_c = hc_s1 - i_y_x0_c; i_ldy_c = vc_s1 - 10'd131;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd1;
+                i_spr_slot_c = 5'd15 + {3'd0, i_anim_col_c};
+                i_spr_px_c = 6'd63 - i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1]; // Mirror facing West
+              end else if (hc_s1 >= 10'd256 && hc_s1 < 10'd384 && vc_s1 >= 10'd131 && vc_s1 < 10'd259) begin
+                i_ldx_c = hc_s1 - 10'd256; i_ldy_c = vc_s1 - 10'd131;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                i_spr_slot_c = {2'd0, 1'b1, i_ldy_c[6], i_ldx_c[6]};
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end
+            end else begin
+              // Scene 3: Full Cast Lineup (Nexus + Wang + Yang + Tower + Boss + minions)
+              if (hc_s1 >= 10'd116 && hc_s1 < 10'd244 && vc_s1 >= 10'd114 && vc_s1 < 10'd242) begin
+                i_ldx_c = hc_s1 - 10'd116; i_ldy_c = vc_s1 - 10'd114;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd0;
+                i_spr_slot_c = {3'd0, i_anim_col_c};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end else if (hc_s1 >= 10'd396 && hc_s1 < 10'd524 && vc_s1 >= 10'd114 && vc_s1 < 10'd242) begin
+                i_ldx_c = hc_s1 - 10'd396; i_ldy_c = vc_s1 - 10'd114;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd1;
+                i_spr_slot_c = 5'd9 + {3'd0, i_anim_col_c};
+                i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+              end else if (hc_s1 >= 10'd256 && hc_s1 < 10'd384 && vc_s1 >= 10'd98 && vc_s1 < 10'd226) begin
+                i_ldx_c = hc_s1 - 10'd256; i_ldy_c = vc_s1 - 10'd98;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                i_spr_slot_c = {2'd0, 1'b0, i_ldy_c[6], i_ldx_c[6]};
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end else if (hc_s1 >= 10'd40 && hc_s1 < 10'd104 && vc_s1 >= 10'd178 && vc_s1 < 10'd242) begin
+                i_ldx_c = hc_s1 - 10'd40; i_ldy_c = vc_s1 - 10'd178;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd2;
+                i_spr_slot_c = intro_tick_s1[4] ? 5'd19 : 5'd18;
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end else if (hc_s1 >= 10'd536 && hc_s1 < 10'd600 && vc_s1 >= 10'd178 && vc_s1 < 10'd242) begin
+                i_ldx_c = hc_s1 - 10'd536; i_ldy_c = vc_s1 - 10'd178;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd3;
+                i_spr_slot_c = intro_tick_s1[4] ? 5'd21 : 5'd20;
+                i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+              end else if (hc_s1 >= 10'd176 && hc_s1 < 10'd240 && vc_s1 >= 10'd248 && vc_s1 < 10'd312) begin
+                i_ldx_c = hc_s1 - 10'd176; i_ldy_c = vc_s1 - 10'd248;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                i_spr_slot_c = {4'd0, intro_tick_s1[3]};
+                i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+              end else if (hc_s1 >= 10'd400 && hc_s1 < 10'd464 && vc_s1 >= 10'd248 && vc_s1 < 10'd312) begin
+                i_ldx_c = hc_s1 - 10'd400; i_ldy_c = vc_s1 - 10'd248;
+                i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                i_spr_slot_c = {2'd0, 1'b1, 1'b0, intro_tick_s1[3]};
+                i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+              end
+            end
+          end
+        end else if (hc_s1 >= 10'd22 && hc_s1 <= 10'd617 && vc_s1 >= 10'd338 && vc_s1 <= 10'd418) begin
+          // Comic caption box
+          if (hc_s1 < 10'd24 || hc_s1 > 10'd615 || vc_s1 < 10'd340 || vc_s1 > 10'd416)
+            i_bg_rgb_c = 12'hE91;
+          else
+            i_bg_rgb_c = 12'h112;
+        end else if (hc_s1 >= 10'd24 && hc_s1 < 10'd616 && vc_s1 >= 10'd423 && vc_s1 < 10'd427) begin
+          // Auto-play progress bar
+          i_bg_rgb_c = ((hc_s1 - 10'd24) < i_prog_w_c) ? 12'h4EB : 12'h223;
+        end else if (hc_s1 >= 10'd500 && hc_s1 <= 10'd624 && vc_s1 >= 10'd432 && vc_s1 <= 10'd468) begin
+          // Bottom-right [ SKIP >> ] button
+          if (hc_s1 < 10'd502 || hc_s1 > 10'd622 || vc_s1 < 10'd434 || vc_s1 > 10'd466)
+            i_bg_rgb_c = i_hover_r_c ? 12'hFFF : 12'hFA2;
+          else
+            i_bg_rgb_c = i_hover_r_c ? 12'h641 : 12'h320;
+        end
+      end else begin
+        // --- Tutorial Cards Mode (Pages 4..7) ---
+        i_bg_rgb_c = 12'h012;
+        // Top step indicator pills (1..4)
+        if (vc_s1 >= 10'd58 && vc_s1 <= 10'd72 && hc_s1 >= 10'd28 && hc_s1 < 10'd444) begin
+          if (((hc_s1 - 10'd28) < 10'd96) && (hc_s1 < 10'd124))
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd0) ? 12'h4EF : 12'h234;
+          else if (hc_s1 >= 10'd134 && hc_s1 < 10'd230)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd1) ? 12'hFD3 : 12'h234;
+          else if (hc_s1 >= 10'd240 && hc_s1 < 10'd336)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd2) ? 12'hF69 : 12'h234;
+          else if (hc_s1 >= 10'd346 && hc_s1 < 10'd442)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd3) ? 12'h5F9 : 12'h234;
+        end
+
+        // Left tutorial text card panel (x=18..454, y=84..416)
+        if (hc_s1 >= 10'd18 && hc_s1 <= 10'd454 && vc_s1 >= 10'd84 && vc_s1 <= 10'd416) begin
+          if (hc_s1 < 10'd20 || hc_s1 > 10'd452 || vc_s1 < 10'd86 || vc_s1 > 10'd414)
+            i_bg_rgb_c = (self_tut_s1[1:0] == 2'd0) ? 12'h4EF :
+                         (self_tut_s1[1:0] == 2'd1) ? 12'hFD3 :
+                         (self_tut_s1[1:0] == 2'd2) ? 12'hF69 : 12'h5F9;
+          else
+            i_bg_rgb_c = 12'h112;
+        end
+
+        // Right HD Sprite Showcase box (x=462..620, y=84..416)
+        if (hc_s1 >= 10'd462 && hc_s1 <= 10'd620 && vc_s1 >= 10'd84 && vc_s1 <= 10'd416) begin
+          if (hc_s1 < 10'd464 || hc_s1 > 10'd618 || vc_s1 < 10'd86 || vc_s1 > 10'd414)
+            i_bg_rgb_c = 12'hE91;
+          else begin
+            i_bg_rgb_c = (hc_s1[3] ^ vc_s1[3]) ? 12'h123 : 12'h112;
+            unique case (self_tut_s1[1:0])
+              2'd0: begin
+                // Card 1: 128x128 4b Nexus + minions
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd126 && vc_s1 < 10'd254) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd126;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd3; i_spr_pal_c = 3'd4;
+                  i_spr_slot_c = {2'd0, 1'b0, i_ldy_c[6], i_ldx_c[6]};
+                  i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+                end else if (hc_s1 >= 10'd473 && hc_s1 < 10'd537 && vc_s1 >= 10'd282 && vc_s1 < 10'd346) begin
+                  i_ldx_c = hc_s1 - 10'd473; i_ldy_c = vc_s1 - 10'd282;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                  i_spr_slot_c = {4'd0, intro_tick_s1[3]};
+                  i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+                end else if (hc_s1 >= 10'd545 && hc_s1 < 10'd609 && vc_s1 >= 10'd282 && vc_s1 < 10'd346) begin
+                  i_ldx_c = hc_s1 - 10'd545; i_ldy_c = vc_s1 - 10'd282;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd1;
+                  i_spr_slot_c = {2'd0, 1'b1, 1'b0, intro_tick_s1[3]};
+                  i_spr_px_c = {1'b0, i_ldx_c[5:1]}; i_spr_py_c = {1'b0, i_ldy_c[5:1]};
+                end
+              end
+              2'd1: begin
+                // Card 2: 2x 王廷基 animated showcase
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd186 && vc_s1 < 10'd314) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd186;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd0;
+                  i_spr_slot_c = (intro_tick_s1[6] ? 5'd6 : 5'd0) + {3'd0, i_anim_col_c};
+                  i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+                end
+              end
+              2'd2: begin
+                // Card 3: 2x 楊舜仁 v3 animated showcase
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd186 && vc_s1 < 10'd314) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd186;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd1;
+                  i_spr_slot_c = (intro_tick_s1[6] ? 5'd15 : 5'd9) + {3'd0, i_anim_col_c};
+                  i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+                end
+              end
+              default: begin
+                // Card 4: 2x Calculus Boss (32x32 4b) + 1x Tower + 2x Medpack
+                if (hc_s1 >= 10'd477 && hc_s1 < 10'd605 && vc_s1 >= 10'd126 && vc_s1 < 10'd254) begin
+                  i_ldx_c = hc_s1 - 10'd477; i_ldy_c = vc_s1 - 10'd126;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd3;
+                  i_spr_slot_c = intro_tick_s1[4] ? 5'd21 : 5'd20;
+                  i_spr_px_c = i_ldx_c[6:1]; i_spr_py_c = i_ldy_c[6:1];
+                end else if (hc_s1 >= 10'd473 && hc_s1 < 10'd537 && vc_s1 >= 10'd282 && vc_s1 < 10'd346) begin
+                  i_ldx_c = hc_s1 - 10'd473; i_ldy_c = vc_s1 - 10'd282;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd0; i_spr_pal_c = 3'd2;
+                  i_spr_slot_c = intro_tick_s1[4] ? 5'd19 : 5'd18;
+                  i_spr_px_c = i_ldx_c[5:0]; i_spr_py_c = i_ldy_c[5:0];
+                end else if (hc_s1 >= 10'd556 && hc_s1 < 10'd588 && vc_s1 >= 10'd298 && vc_s1 < 10'd330) begin
+                  i_ldx_c = hc_s1 - 10'd556; i_ldy_c = vc_s1 - 10'd298;
+                  i_spr_hit_c = 1'b1; i_spr_mode_c = 2'd2; i_spr_slot_c = 5'd0;
+                  i_spr_px_c = {2'd0, i_ldx_c[4:1]}; i_spr_py_c = {2'd0, i_ldy_c[4:1]};
+                end
+              end
+            endcase
+          end
+        end
+
+        // Bottom-left [ < PREV ] button (only when tut_page > 0)
+        if (self_tut_s1 > 3'd0 && hc_s1 >= 10'd28 && hc_s1 <= 10'd148 && vc_s1 >= 10'd432 && vc_s1 <= 10'd468) begin
+          if (hc_s1 < 10'd30 || hc_s1 > 10'd146 || vc_s1 < 10'd434 || vc_s1 > 10'd466)
+            i_bg_rgb_c = i_hover_l_c ? 12'hFFF : 12'h7BE;
+          else
+            i_bg_rgb_c = i_hover_l_c ? 12'h246 : 12'h123;
+          // Crisp left chevron arrow inside PREV button
+          if (hc_s1 >= 10'd72 && hc_s1 <= 10'd92 && vc_s1 >= 10'd440 && vc_s1 <= 10'd460) begin
+            i_ady_c = (vc_s1 >= 10'd450) ? (vc_s1 - 10'd450) : (10'd450 - vc_s1);
+            if ((hc_s1 - 10'd72) == i_ady_c || (hc_s1 - 10'd73) == i_ady_c || (hc_s1 - 10'd74) == i_ady_c)
+              i_bg_rgb_c = 12'hEFF;
+          end
+        end
+
+        // Bottom-center dual-player ready indicator pills (1P left, 2P right)
+        if (vc_s1 >= 10'd438 && vc_s1 <= 10'd462) begin
+          if (hc_s1 >= 10'd216 && hc_s1 <= 10'd312) begin
+            if (hc_s1 < 10'd218 || hc_s1 > 10'd310 || vc_s1 < 10'd440 || vc_s1 > 10'd460)
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b0) ? self_done_s1 : opp_done_s1) ? 12'h4F8 : 12'h468;
+            else
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b0) ? self_done_s1 : opp_done_s1) ? 12'h163 : 12'h112;
+          end else if (hc_s1 >= 10'd328 && hc_s1 <= 10'd424) begin
+            if (hc_s1 < 10'd330 || hc_s1 > 10'd422 || vc_s1 < 10'd440 || vc_s1 > 10'd460)
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b1) ? self_done_s1 : opp_done_s1) ? 12'h4F8 : 12'h844;
+            else
+              i_bg_rgb_c = ((VIEWER_IDX == 1'b1) ? self_done_s1 : opp_done_s1) ? 12'h163 : 12'h211;
+          end
+        end
+
+        // Bottom-right [ 下一步> ] / [ 準備開戰 ] / [ 等待對手 ] button
+        if (hc_s1 >= 10'd468 && hc_s1 <= 10'd624 && vc_s1 >= 10'd432 && vc_s1 <= 10'd468) begin
+          if (hc_s1 < 10'd470 || hc_s1 > 10'd622 || vc_s1 < 10'd434 || vc_s1 > 10'd466)
+            i_bg_rgb_c = self_done_s1 ? 12'h4F8 : (i_hover_r_c ? 12'hFFF : ((self_tut_s1[1:0] == 2'd3) ? 12'hFD3 : 12'h4EF));
+          else
+            i_bg_rgb_c = self_done_s1 ? 12'h142 : (i_hover_r_c ? 12'h256 : ((self_tut_s1[1:0] == 2'd3) ? 12'h430 : 12'h134));
+        end
+      end
+    end
+  end
+
+  // Expanding spawn teleport ring overlay during double-flash intro finale!
+  assign i_sp_ring_d1_c = approx_dist(wx_s1, wy_s1, to_vx(HERO_1P_SPAWN_X), to_vy(HERO_1P_SPAWN_Y));
+  assign i_sp_ring_d2_c = approx_dist(wx_s1, wy_s1, to_vx(HERO_2P_SPAWN_X), to_vy(HERO_2P_SPAWN_Y));
+  assign i_sp_r_rad_c   = {4'd0, spawn_cnt_s1, 1'b0}; // grows 2 px/frame
+
+  // Register Stage 2 results (aligned with u_spr_rom Stage A S1->S2 & u_intro_txt S2)
   logic        spr_hit_s2, spr_stealth_s2;
-  logic [3:0]  spr_id_s2, spr_px_x_s2, spr_px_y_s2;
-  team_e       spr_team_s2;
   logic        hpbar_hit_s2, aoe_hit_s2, blind_s2, cursor_s2, hud_hit_s2, pop_hit_s2;
   logic [11:0] hpbar_rgb_s2, aoe_rgb_s2, hud_rgb_s2, pop_rgb_s2;
+  logic        intro_ui_s2, spawn_flash_s2;
+  logic [6:0]  spawn_cnt_s2;
+  logic [11:0] i_bg_rgb_s2;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       spr_hit_s2     <= 1'b0;
       spr_stealth_s2 <= 1'b0;
-      spr_id_s2      <= 4'd0;
-      spr_px_x_s2    <= 4'd0;
-      spr_px_y_s2    <= 4'd0;
-      spr_team_s2    <= TEAM_1P;
       hpbar_hit_s2   <= 1'b0;
       hpbar_rgb_s2   <= 12'h000;
       aoe_hit_s2     <= 1'b0;
@@ -1426,70 +2329,138 @@ module vga_renderer #(
       hud_rgb_s2     <= 12'h000;
       pop_hit_s2     <= 1'b0;
       pop_rgb_s2     <= 12'hF22;
+      intro_ui_s2    <= 1'b0;
+      spawn_flash_s2 <= 1'b0;
+      spawn_cnt_s2   <= 7'd0;
+      i_bg_rgb_s2    <= 12'h000;
     end else if (pix_en) begin
-      spr_hit_s2     <= spr_hit_c;
-      spr_stealth_s2 <= spr_stealth_c;
-      spr_id_s2      <= spr_id_c;
-      spr_px_x_s2    <= spr_px_x_c;
-      spr_px_y_s2    <= spr_px_y_c;
-      spr_team_s2    <= spr_team_c;
+      spr_hit_s2     <= intro_ui_s1 ? i_spr_hit_c : spr_hit_c;
+      spr_stealth_s2 <= intro_ui_s1 ? 1'b0        : spr_stealth_c;
       hpbar_hit_s2   <= hpbar_hit_c;
       hpbar_rgb_s2   <= hpbar_rgb_c;
-      aoe_hit_s2     <= aoe_hit_c;
-      aoe_rgb_s2     <= aoe_rgb_c;
+      if (spawn_flash_s1 && ((i_sp_ring_d1_c >= {1'b0, i_sp_r_rad_c} && i_sp_ring_d1_c <= {1'b0, i_sp_r_rad_c} + 13'd4) ||
+                             (i_sp_ring_d2_c >= {1'b0, i_sp_r_rad_c} && i_sp_ring_d2_c <= {1'b0, i_sp_r_rad_c} + 13'd4))) begin
+        aoe_hit_s2   <= 1'b1;
+        aoe_rgb_s2   <= spawn_cnt_s1[4] ? 12'hFF6 : 12'h4FF;
+      end else begin
+        aoe_hit_s2   <= aoe_hit_c;
+        aoe_rgb_s2   <= aoe_rgb_c;
+      end
       blind_s2       <= blind_c;
       cursor_s2      <= cursor_c;
       hud_hit_s2     <= hud_hit_c;
       hud_rgb_s2     <= hud_rgb_c;
       pop_hit_s2     <= pop_hit_c;
       pop_rgb_s2     <= pop_rgb_c;
+      intro_ui_s2    <= intro_ui_s1;
+      spawn_flash_s2 <= spawn_flash_s1;
+      spawn_cnt_s2   <= spawn_cnt_s1;
+      i_bg_rgb_s2    <= i_bg_rgb_c;
     end
   end
 
-  // Stage 3: Sprite ROM Lookup & Overlay Composite
-  logic        spr_opaque_s2;
-  logic [11:0] spr_rgb_s2;
+  // 2-Stage pix_en-Gated HD Sprite + Handover Photo BRAM Pipeline
+  logic        spr_opaque_s3;
+  logic [11:0] spr_rgb_s3;
 
   sprite_rom u_spr_rom (
-    .sprite_id (spr_id_s2),
-    .px_x      (spr_px_x_s2),
-    .px_y      (spr_px_y_s2),
-    .team      (spr_team_s2),
-    .opaque    (spr_opaque_s2),
-    .rgb444    (spr_rgb_s2)
+    .clk     (clk),
+    .en      (pix_en),
+    .mode_in (intro_ui_s1 ? i_spr_mode_c : spr_mode_c),
+    .slot_in (intro_ui_s1 ? i_spr_slot_c : spr_slot_c),
+    .pal_in  (intro_ui_s1 ? i_spr_pal_c  : spr_pal_c),
+    .tint_in (intro_ui_s1 ? 2'd0         : spr_tint_c),
+    .px_x_in (intro_ui_s1 ? i_spr_px_c   : spr_px_x_c),
+    .px_y_in (intro_ui_s1 ? i_spr_py_c   : spr_px_y_c),
+    .ph_x_in (i_ph_x_c),
+    .ph_y_in (i_ph_y_c),
+    .team_in (intro_ui_s1 ? TEAM_1P      : spr_team_c),
+    .opaque  (spr_opaque_s3),
+    .rgb444  (spr_rgb_s3)
   );
 
-  logic        ovr_use_s3;
-  logic [11:0] ovr_rgb_s3;
+  // Stage 3 overlay alignment registers (matches tilemap bg_rgb_s3 / u_spr_rom S3 / u_intro_txt S3!)
+  logic        ovr_top_use_s3, aoe_hit_s3, spr_hit_s3, spr_stealth_s3;
+  logic [11:0] ovr_top_rgb_s3, aoe_rgb_s3;
+  logic        intro_ui_s3, cursor_s3, spawn_flash_s3;
+  logic [6:0]  spawn_cnt_s3;
+  logic [11:0] i_bg_rgb_s3;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      ovr_use_s3 <= 1'b0;
-      ovr_rgb_s3 <= 12'h000;
+      ovr_top_use_s3 <= 1'b0;
+      ovr_top_rgb_s3 <= 12'h000;
+      aoe_hit_s3     <= 1'b0;
+      aoe_rgb_s3     <= 12'h000;
+      spr_hit_s3     <= 1'b0;
+      spr_stealth_s3 <= 1'b0;
+      intro_ui_s3    <= 1'b0;
+      cursor_s3      <= 1'b0;
+      spawn_flash_s3 <= 1'b0;
+      spawn_cnt_s3   <= 7'd0;
+      i_bg_rgb_s3    <= 12'h000;
     end else if (pix_en) begin
       if (cursor_s2) begin
-        ovr_use_s3 <= 1'b1; ovr_rgb_s3 <= 12'hFF4;
+        ovr_top_use_s3 <= 1'b1; ovr_top_rgb_s3 <= 12'hFF4;
       end else if (hud_hit_s2) begin
-        ovr_use_s3 <= 1'b1; ovr_rgb_s3 <= hud_rgb_s2;
+        ovr_top_use_s3 <= 1'b1; ovr_top_rgb_s3 <= hud_rgb_s2;
       end else if (blind_s2) begin
-        ovr_use_s3 <= 1'b1; ovr_rgb_s3 <= 12'h000;
+        ovr_top_use_s3 <= 1'b1; ovr_top_rgb_s3 <= 12'h000;
       end else if (pop_hit_s2) begin
-        ovr_use_s3 <= 1'b1; ovr_rgb_s3 <= pop_rgb_s2;
+        ovr_top_use_s3 <= 1'b1; ovr_top_rgb_s3 <= pop_rgb_s2;
       end else if (hpbar_hit_s2) begin
-        ovr_use_s3 <= 1'b1; ovr_rgb_s3 <= hpbar_rgb_s2;
-      end else if (spr_hit_s2 && spr_opaque_s2) begin
-        ovr_use_s3 <= 1'b1;
-        ovr_rgb_s3 <= spr_stealth_s2 ? {1'b0, spr_rgb_s2[11:9], 1'b0, spr_rgb_s2[7:5], spr_rgb_s2[3:0]} : spr_rgb_s2;
-      end else if (aoe_hit_s2) begin
-        ovr_use_s3 <= 1'b1; ovr_rgb_s3 <= aoe_rgb_s2;
+        ovr_top_use_s3 <= 1'b1; ovr_top_rgb_s3 <= hpbar_rgb_s2;
       end else begin
-        ovr_use_s3 <= 1'b0; ovr_rgb_s3 <= 12'h000;
+        ovr_top_use_s3 <= 1'b0; ovr_top_rgb_s3 <= 12'h000;
       end
+      aoe_hit_s3     <= aoe_hit_s2;
+      aoe_rgb_s3     <= aoe_rgb_s2;
+      spr_hit_s3     <= spr_hit_s2;
+      spr_stealth_s3 <= spr_stealth_s2;
+      intro_ui_s3    <= intro_ui_s2;
+      cursor_s3      <= cursor_s2;
+      spawn_flash_s3 <= spawn_flash_s2;
+      spawn_cnt_s3   <= spawn_cnt_s2;
+      i_bg_rgb_s3    <= i_bg_rgb_s2;
     end
   end
 
-  logic [11:0] final_rgb;
-  assign final_rgb = de_s3 ? (ovr_use_s3 ? ovr_rgb_s3 : bg_rgb_s3) : 12'h000;
+  logic [11:0] spr_rgb_eff_s3, base_rgb_s3, final_rgb;
+  logic [4:0]  fl_r_c, fl_g_c, fl_b_c, fl_ar_c, fl_ag_c, fl_ab_c;
+
+  always_comb begin
+    spr_rgb_eff_s3 = spr_stealth_s3 ? {1'b0, spr_rgb_s3[11:9], 1'b0, spr_rgb_s3[7:5], spr_rgb_s3[3:0]} : spr_rgb_s3;
+    if (intro_ui_s3) begin
+      base_rgb_s3 = cursor_s3 ? 12'hFF4 :
+                    it_op_s3  ? it_rgb_s3 :
+                    (spr_hit_s3 && spr_opaque_s3) ? spr_rgb_s3 : i_bg_rgb_s3;
+    end else begin
+      base_rgb_s3 = ovr_top_use_s3 ? ovr_top_rgb_s3 :
+                    (spr_hit_s3 && spr_opaque_s3) ? spr_rgb_eff_s3 :
+                    aoe_hit_s3 ? aoe_rgb_s3 : bg_rgb_s3;
+    end
+
+    // Double Screen Flash (閃兩下) at spawn: Flash #1 cyan-white (10..26), Flash #2 gold-white (42..58)
+    fl_ar_c = 5'd0; fl_ag_c = 5'd0; fl_ab_c = 5'd0;
+    if (spawn_flash_s3) begin
+      if (spawn_cnt_s3 >= 7'd10 && spawn_cnt_s3 <= 7'd26) begin
+        if (spawn_cnt_s3 >= 7'd14 && spawn_cnt_s3 <= 7'd20) begin fl_ar_c = 5'd10; fl_ag_c = 5'd13; fl_ab_c = 5'd15; end
+        else                                                begin fl_ar_c = 5'd5;  fl_ag_c = 5'd7;  fl_ab_c = 5'd9;  end
+      end else if (spawn_cnt_s3 >= 7'd42 && spawn_cnt_s3 <= 7'd58) begin
+        if (spawn_cnt_s3 >= 7'd46 && spawn_cnt_s3 <= 7'd52) begin fl_ar_c = 5'd15; fl_ag_c = 5'd14; fl_ab_c = 5'd10; end
+        else                                                begin fl_ar_c = 5'd9;  fl_ag_c = 5'd8;  fl_ab_c = 5'd5;  end
+      end
+    end
+    fl_r_c = {1'b0, base_rgb_s3[11:8]} + fl_ar_c;
+    fl_g_c = {1'b0, base_rgb_s3[7:4]}  + fl_ag_c;
+    fl_b_c = {1'b0, base_rgb_s3[3:0]}  + fl_ab_c;
+
+    final_rgb = !de_s3 ? 12'h000 : {
+      (fl_r_c > 5'd15) ? 4'd15 : fl_r_c[3:0],
+      (fl_g_c > 5'd15) ? 4'd15 : fl_g_c[3:0],
+      (fl_b_c > 5'd15) ? 4'd15 : fl_b_c[3:0]
+    };
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

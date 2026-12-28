@@ -19,14 +19,22 @@ module hero_physics (
   input  logic [4:0]              backhop_dir32,
   input  logic                    blink_pulse,
   input  logic [4:0]              blink_dir32,
-  output logic [12:0]             addr_xy,
-  output logic [12:0]             addr_xonly,
-  output logic [12:0]             addr_yonly,
-  output logic [12:0]             addr_mid,
+  output logic [14:0]             addr_xy,
+  output logic [14:0]             addr_xonly,
+  output logic [14:0]             addr_yonly,
+  output logic [14:0]             addr_mid,
   input  logic [3:0]              tile_xy,
   input  logic [3:0]              tile_xonly,
   input  logic [3:0]              tile_yonly,
   input  logic [3:0]              tile_mid,
+  input  logic                    obs_blk_xy,
+  input  logic                    obs_blk_xonly,
+  input  logic                    obs_blk_yonly,
+  input  logic                    obs_blk_mid,
+  output game_pkg::px_t           try_x_out,
+  output game_pkg::px_t           try_y_out,
+  output game_pkg::px_t           mid_x_out,
+  output game_pkg::px_t           mid_y_out,
   output game_pkg::fp_px_t        next_x_fp,
   output game_pkg::fp_px_t        next_y_fp,
   output game_pkg::dir8_e         next_facing,
@@ -44,6 +52,7 @@ module hero_physics (
   logic signed [16:0] cand_x_fp, cand_y_fp;
   px_t                cur_x, cur_y, try_x, try_y, mid_x, mid_y;
   logic [3:0]         final_tid;
+  logic               ok_xy, ok_xonly, ok_yonly, ok_mid;
 
   always_comb begin
     cur_x = fp_to_px(hero_in.x_fp);
@@ -109,6 +118,10 @@ module hero_physics (
     try_y = cand_y_fp[15:FP_SHIFT];
     mid_x = (cur_x + try_x) >> 1;
     mid_y = (cur_y + try_y) >> 1;
+    try_x_out = try_x;
+    try_y_out = try_y;
+    mid_x_out = mid_x;
+    mid_y_out = mid_y;
 
     // Tile addresses for BRAM lookup: {row[6:0], col[5:0]}
     addr_xy    = {try_y[10:TILE_SHIFT], try_x[9:TILE_SHIFT]};
@@ -116,21 +129,27 @@ module hero_physics (
     addr_yonly = {try_y[10:TILE_SHIFT], cur_x[9:TILE_SHIFT]};
     addr_mid   = {mid_y[10:TILE_SHIFT], mid_x[9:TILE_SHIFT]};
 
-    // Resolve movement using fetched map_tiles.mem tile IDs
+    // Combined terrain + solid entity obstacle clearance flags
+    ok_xy    = is_walkable(tile_xy)    && !obs_blk_xy;
+    ok_xonly = is_walkable(tile_xonly) && !obs_blk_xonly;
+    ok_yonly = is_walkable(tile_yonly) && !obs_blk_yonly;
+    ok_mid   = is_walkable(tile_mid)   && !obs_blk_mid;
+
+    // Resolve movement using fetched map_tiles.mem tile IDs + solid obstacle masks
     next_x_fp = hero_in.x_fp;
     next_y_fp = hero_in.y_fp;
     hit_wall  = 1'b0;
     final_tid = tile_xy;
 
     if (blink_pulse || backhop_pulse) begin
-      // Blink & Backhop can jump across T_STONE barriers if landing is walkable
+      // Blink & Backhop can jump across T_STONE barriers if landing is walkable & clear
       // Backhop cannot cross deep T_VOID unopen area
-      if (is_walkable(tile_xy) && !(backhop_pulse && tile_mid == T_VOID)) begin
+      if (ok_xy && !(backhop_pulse && tile_mid == T_VOID)) begin
         next_x_fp = cand_x_fp[15:0];
         next_y_fp = cand_y_fp[15:0];
         final_tid = tile_xy;
-      end else if (is_walkable(tile_mid)) begin
-        // Wall-landing correction: snap back to nearest passable midpoint
+      end else if (ok_mid) begin
+        // Wall/obstacle landing correction: snap back to clear midpoint
         next_x_fp = px_to_fp(mid_x);
         next_y_fp = px_to_fp(mid_y);
         final_tid = tile_mid;
@@ -140,16 +159,16 @@ module hero_physics (
         final_tid = T_BASE;
       end
     end else begin
-      if (is_walkable(tile_xy)) begin
+      if (ok_xy) begin
         next_x_fp = cand_x_fp[15:0];
         next_y_fp = cand_y_fp[15:0];
         final_tid = tile_xy;
       end else begin
         hit_wall = 1'b1;
-        if (is_walkable(tile_xonly)) begin
+        if (ok_xonly) begin
           next_x_fp = cand_x_fp[15:0];
           final_tid = tile_xonly;
-        end else if (is_walkable(tile_yonly)) begin
+        end else if (ok_yonly) begin
           next_y_fp = cand_y_fp[15:0];
           final_tid = tile_yonly;
         end else begin
@@ -174,8 +193,11 @@ module hero_physics (
       endcase
     end
 
-    // Distinct 7-bush stealth ID from T_BUSH + map quadrant
-    next_bush_id = calc_bush_id(final_tid, next_x_fp[13:TILE_SHIFT+FP_SHIFT], next_y_fp[14:TILE_SHIFT+FP_SHIFT]);
+    // Preserve bush ID when fully blocked against wall/entity obstacle
+    if (next_x_fp == hero_in.x_fp && next_y_fp == hero_in.y_fp)
+      next_bush_id = hero_in.bush_id;
+    else
+      next_bush_id = calc_bush_id(final_tid, next_x_fp[13:8], next_y_fp[14:8]);
 
     // Fountain heal check: either standing on T_SPRING or within 90 px of own Nexus
     if (hero_in.hero_id == HERO_WANG)
