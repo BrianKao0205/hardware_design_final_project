@@ -31,7 +31,7 @@ module combat_arbiter (
   import game_pkg::*;
 
   logic [12:0] dmg_s1, dmg_s2;
-  logic [20:0] dmg_p1, dmg_p2;
+  (* use_dsp = "yes" *) logic [20:0] dmg_p1, dmg_p2;
   dmg_t        eff_dmg;
   dmg_t        rem_dmg;
 
@@ -62,16 +62,17 @@ module combat_arbiter (
   end
 
   logic [11:0] sdmg_s1, sdmg_s2;
-  logic [18:0] sdmg_p1, sdmg_p2;
+  (* use_dsp = "yes" *) logic [18:0] sdmg_p1;
+  logic [13:0] sdmg_x3_w;
   logic [6:0]  nex_mul;
   dmg_t        seff_dmg;
 
   always_comb begin
-    nex_mul = (nexus_alive_towers >= 2'd2) ? 7'd13 : 7'd77;
-    sdmg_p1 = {7'd0, struct_raw_dmg} * {12'd0, nex_mul};
-    sdmg_s1 = (is_nexus && nexus_alive_towers != 2'd0) ? sdmg_p1[18:7] : struct_raw_dmg;
-    sdmg_p2 = {7'd0, sdmg_s1} * 19'd6;  // 95.3% backdoor DR (6/128) when no enemy minions under tower
-    sdmg_s2 = no_minion_dr ? sdmg_p2[18:7] : sdmg_s1;
+    nex_mul   = (nexus_alive_towers >= 2'd2) ? 7'd13 : 7'd77;
+    sdmg_p1   = {7'd0, struct_raw_dmg} * {12'd0, nex_mul};
+    sdmg_s1   = (is_nexus && nexus_alive_towers != 2'd0) ? sdmg_p1[18:7] : struct_raw_dmg;
+    sdmg_x3_w = {1'b0, sdmg_s1, 1'b0} + {2'b0, sdmg_s1}; // 3 * sdmg_s1 (exact: (6*x)>>7 == (3*x)>>6)
+    sdmg_s2   = no_minion_dr ? {4'd0, sdmg_x3_w[13:6]} : sdmg_s1;  // 95.3% backdoor DR (6/128)
 
     if (struct_raw_dmg > 12'd0 && sdmg_s2 == 12'd0) seff_dmg = 12'd1;
     else                                            seff_dmg = sdmg_s2;

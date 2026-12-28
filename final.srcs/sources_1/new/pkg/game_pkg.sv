@@ -82,10 +82,12 @@ package game_pkg;
   // Low-LUT Euclidean circle check (uses oct_dist <= r, 0 DSPs!)
   function automatic logic in_circle(input px_t x1, input px_t y1,
                                      input px_t x2, input px_t y2, input px_t r);
-    logic [11:0] dx, dy;
+    logic [11:0] dx, dy, mx, mn;
     dx = (x1 >= x2) ? (x1 - x2) : (x2 - x1);
     dy = (y1 >= y2) ? (y1 - y2) : (y2 - y1);
-    return (dx <= r) && (dy <= r) && (oct_dist(x1, y1, x2, y2) <= {1'b0, r});
+    mx = (dx >= dy) ? dx : dy;
+    mn = (dx >= dy) ? dy : dx;
+    return (dx <= r) && (dy <= r) && (({1'b0, mx} + {3'b0, mn[11:2]} + {4'b0, mn[11:3]}) <= {1'b0, r});
   endfunction
 
   // Fixed skill-range circle radius (140 px = exact Wang LMB dash & AoV arrow length!)

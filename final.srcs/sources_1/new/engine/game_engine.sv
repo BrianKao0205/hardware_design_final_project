@@ -218,6 +218,9 @@ module game_engine #(
   logic        m_cur_ku_w, m_cur_kb_w, m_kb_this_r;
   logic [2:0]  m_cur_kt_w;
   logic signed [16:0] m_kb_cx_s, m_kb_cy_s, v_kb_cx_s, v_kb_cy_s;
+  logic signed [6:0]  kb_cos_s, kb_sin_s;
+  logic signed [16:0] kb_cos17_s, kb_sin17_s;
+  logic [11:0]        spawn_y_off_w;
   fp_px_t      m_kb_nx_fp, m_kb_ny_fp, m_eff_nx_fp, m_eff_ny_fp, v_kb_nx_fp, v_kb_ny_fp;
   px_t         m_eff_nx_px_w, m_eff_ny_px_w, v_kb_nx_px_w, v_kb_ny_px_w;
 
@@ -227,13 +230,13 @@ module game_engine #(
   logic        wall_blk_xy_r, wall_blk_xonly_r, wall_blk_yonly_r;
   logic        jump_hit_wall_r;
   px_t         jump_best_x_r, jump_best_y_r, jump_prev_x_r, jump_prev_y_r;
+  fp_px_t      jump_cur_x_fp, jump_cur_y_fp, jmp_next_x_fp, jmp_next_y_fp;
   logic [3:0]  jump_best_tid_r;
   px_t         ph_cur_x_w, ph_cur_y_w;
   px_t         ph_cx_lo_w, ph_cx_hi_w, ph_cy_lo_w, ph_cy_hi_w;
   px_t         ph_tx_lo_w, ph_tx_hi_w, ph_ty_lo_w, ph_ty_hi_w;
-  logic signed [16:0] jmp_scale_s;
   logic signed [6:0]  jmp_cos_s, jmp_sin_s;
-  logic signed [17:0] jmp_dx_px_s, jmp_dy_px_s, jmp_step_x_s, jmp_step_y_s;
+  logic signed [16:0] jmp_cos17_s, jmp_sin17_s, jmp_inc_x_s, jmp_inc_y_s, jmp_next_x_s, jmp_next_y_s;
   logic signed [12:0] jmp_lead_dx_s, jmp_lead_dy_s, jmp_lx_s, jmp_ly_s;
   px_t         jmp_sx_w, jmp_sy_w, jmp_lx_w, jmp_ly_w, jmp_mid_x_w, jmp_mid_y_w;
   logic        obs_blk_xy_r, obs_blk_xonly_r, obs_blk_yonly_r, obs_blk_mid_r;
@@ -241,6 +244,7 @@ module game_engine #(
   logic [3:0]  obs_idx_w;
   logic        obs_active_w;
   px_t         obs_x_w, obs_y_w, obs_rsum_w;
+  px_t         obs_cx_src_w, obs_cy_src_w, obs_tx_src_w, obs_ty_src_w, obs_mx_src_w, obs_my_src_w;
   px_t         obs_cur_dx_w, obs_cur_dy_w, obs_cur_cheb_w;
   px_t         obs_tx_dx_w, obs_ty_dy_w, obs_mx_dx_w, obs_my_dy_w;
   px_t         obs_xy_cheb_w, obs_xo_cheb_w, obs_yo_cheb_w, obs_md_cheb_w;
@@ -303,24 +307,19 @@ module game_engine #(
       default: ;
     endcase
 
-    obs_cur_dx_w   = (fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp) >= obs_x_w) ?
-                     (fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp) - obs_x_w) :
-                     (obs_x_w - fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp));
-    obs_cur_dy_w   = (fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp) >= obs_y_w) ?
-                     (fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp) - obs_y_w) :
-                     (obs_y_w - fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp));
-    obs_tx_dx_w    = (mf_state == MF_YANG_SETTLE) ?
-                     ((jump_best_x_r >= obs_x_w) ? (jump_best_x_r - obs_x_w) : (obs_x_w - jump_best_x_r)) :
-                     ((phys_try_x_w  >= obs_x_w) ? (phys_try_x_w  - obs_x_w) : (obs_x_w - phys_try_x_w));
-    obs_ty_dy_w    = (mf_state == MF_YANG_SETTLE) ?
-                     ((jump_best_y_r >= obs_y_w) ? (jump_best_y_r - obs_y_w) : (obs_y_w - jump_best_y_r)) :
-                     ((phys_try_y_w  >= obs_y_w) ? (phys_try_y_w  - obs_y_w) : (obs_y_w - phys_try_y_w));
-    obs_mx_dx_w    = (mf_state == MF_YANG_SETTLE) ?
-                     ((jmp_mid_x_w   >= obs_x_w) ? (jmp_mid_x_w   - obs_x_w) : (obs_x_w - jmp_mid_x_w)) :
-                     ((phys_mid_x_w  >= obs_x_w) ? (phys_mid_x_w  - obs_x_w) : (obs_x_w - phys_mid_x_w));
-    obs_my_dy_w    = (mf_state == MF_YANG_SETTLE) ?
-                     ((jmp_mid_y_w   >= obs_y_w) ? (jmp_mid_y_w   - obs_y_w) : (obs_y_w - jmp_mid_y_w)) :
-                     ((phys_mid_y_w  >= obs_y_w) ? (phys_mid_y_w  - obs_y_w) : (obs_y_w - phys_mid_y_w));
+    obs_cx_src_w   = fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp);
+    obs_cy_src_w   = fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp);
+    obs_tx_src_w   = (mf_state == MF_YANG_SETTLE) ? jump_best_x_r : phys_try_x_w;
+    obs_ty_src_w   = (mf_state == MF_YANG_SETTLE) ? jump_best_y_r : phys_try_y_w;
+    obs_mx_src_w   = (mf_state == MF_YANG_SETTLE) ? jmp_mid_x_w   : phys_mid_x_w;
+    obs_my_src_w   = (mf_state == MF_YANG_SETTLE) ? jmp_mid_y_w   : phys_mid_y_w;
+
+    obs_cur_dx_w   = (obs_cx_src_w >= obs_x_w) ? (obs_cx_src_w - obs_x_w) : (obs_x_w - obs_cx_src_w);
+    obs_cur_dy_w   = (obs_cy_src_w >= obs_y_w) ? (obs_cy_src_w - obs_y_w) : (obs_y_w - obs_cy_src_w);
+    obs_tx_dx_w    = (obs_tx_src_w >= obs_x_w) ? (obs_tx_src_w - obs_x_w) : (obs_x_w - obs_tx_src_w);
+    obs_ty_dy_w    = (obs_ty_src_w >= obs_y_w) ? (obs_ty_src_w - obs_y_w) : (obs_y_w - obs_ty_src_w);
+    obs_mx_dx_w    = (obs_mx_src_w >= obs_x_w) ? (obs_mx_src_w - obs_x_w) : (obs_x_w - obs_mx_src_w);
+    obs_my_dy_w    = (obs_my_src_w >= obs_y_w) ? (obs_my_src_w - obs_y_w) : (obs_y_w - obs_my_src_w);
 
     obs_cur_cheb_w = (obs_cur_dx_w >= obs_cur_dy_w) ? obs_cur_dx_w : obs_cur_dy_w;
     obs_xy_cheb_w  = (obs_tx_dx_w  >= obs_ty_dy_w)  ? obs_tx_dx_w  : obs_ty_dy_w;
@@ -341,36 +340,44 @@ module game_engine #(
     end
   end
 
-  // Hero ±HERO_WALL_R corner bounds & Yang 16-step jump ray-march helper
+  // Hero ±HERO_WALL_R corner bounds & Yang 16-step incremental Q12.4 jump ray-march (0 multipliers!)
   always_comb begin
     ph_cur_x_w = fp_to_px(phys_sel_p2_w ? heroes[1].x_fp : heroes[0].x_fp);
     ph_cur_y_w = fp_to_px(phys_sel_p2_w ? heroes[1].y_fp : heroes[0].y_fp);
 
-    ph_cx_lo_w = (ph_cur_x_w > HERO_WALL_R) ? (ph_cur_x_w - HERO_WALL_R) : 12'd0;
-    ph_cx_hi_w = (ph_cur_x_w + HERO_WALL_R < MAP_W_PX) ? (ph_cur_x_w + HERO_WALL_R) : (MAP_W_PX - 12'd1);
-    ph_cy_lo_w = (ph_cur_y_w > HERO_WALL_R) ? (ph_cur_y_w - HERO_WALL_R) : 12'd0;
-    ph_cy_hi_w = (ph_cur_y_w + HERO_WALL_R < MAP_H_PX) ? (ph_cur_y_w + HERO_WALL_R) : (MAP_H_PX - 12'd1);
+    // Heroes and jump steps are strictly clamped to [64..992] x [32..1504], so ±HERO_WALL_R (8) never wraps
+    ph_cx_lo_w = ph_cur_x_w - HERO_WALL_R;
+    ph_cx_hi_w = ph_cur_x_w + HERO_WALL_R;
+    ph_cy_lo_w = ph_cur_y_w - HERO_WALL_R;
+    ph_cy_hi_w = ph_cur_y_w + HERO_WALL_R;
 
-    ph_tx_lo_w = (phys_try_x_w > HERO_WALL_R) ? (phys_try_x_w - HERO_WALL_R) : 12'd0;
-    ph_tx_hi_w = (phys_try_x_w + HERO_WALL_R < MAP_W_PX) ? (phys_try_x_w + HERO_WALL_R) : (MAP_W_PX - 12'd1);
-    ph_ty_lo_w = (phys_try_y_w > HERO_WALL_R) ? (phys_try_y_w - HERO_WALL_R) : 12'd0;
-    ph_ty_hi_w = (phys_try_y_w + HERO_WALL_R < MAP_H_PX) ? (phys_try_y_w + HERO_WALL_R) : (MAP_H_PX - 12'd1);
+    ph_tx_lo_w = phys_try_x_w - HERO_WALL_R;
+    ph_tx_hi_w = phys_try_x_w + HERO_WALL_R;
+    ph_ty_lo_w = phys_try_y_w - HERO_WALL_R;
+    ph_ty_hi_w = phys_try_y_w + HERO_WALL_R;
 
-    jmp_scale_s  = yang_jump_blink_r ? 17'sd80 : 17'sd70;
     jmp_cos_s    = dir32_cos_q5(yang_jump_dir_r);
     jmp_sin_s    = dir32_sin_q5(yang_jump_dir_r);
-    jmp_dx_px_s  = (jmp_scale_s * jmp_cos_s) >>> 4;
-    jmp_dy_px_s  = (jmp_scale_s * jmp_sin_s) >>> 4;
-    jmp_step_x_s = $signed({6'd0, yang_src_x_r}) + ((jmp_dx_px_s * $signed({13'd0, loop_idx})) >>> 4);
-    jmp_step_y_s = $signed({6'd0, yang_src_y_r}) + ((jmp_dy_px_s * $signed({13'd0, loop_idx})) >>> 4);
+    jmp_cos17_s  = {{10{jmp_cos_s[6]}}, jmp_cos_s};
+    jmp_sin17_s  = {{10{jmp_sin_s[6]}}, jmp_sin_s};
+    // Blink: 5 * cos Q4/step (160 px / 16 steps); Backhop: 4.375 * cos Q4/step (140 px / 16 steps)
+    jmp_inc_x_s  = yang_jump_blink_r ? ((jmp_cos17_s <<< 2) + jmp_cos17_s)
+                                     : ((jmp_cos17_s <<< 2) + (((jmp_cos17_s <<< 1) + jmp_cos17_s) >>> 3));
+    jmp_inc_y_s  = yang_jump_blink_r ? ((jmp_sin17_s <<< 2) + jmp_sin17_s)
+                                     : ((jmp_sin17_s <<< 2) + (((jmp_sin17_s <<< 1) + jmp_sin17_s) >>> 3));
+    jmp_next_x_s = $signed({1'b0, jump_cur_x_fp}) + jmp_inc_x_s;
+    jmp_next_y_s = $signed({1'b0, jump_cur_y_fp}) + jmp_inc_y_s;
 
-    if (jmp_step_x_s < 18'sd64)       jmp_sx_w = 12'd64;
-    else if (jmp_step_x_s > 18'sd992) jmp_sx_w = 12'd992;
-    else                              jmp_sx_w = jmp_step_x_s[11:0];
+    if (jmp_next_x_s < $signed({1'b0, px_to_fp(12'd64)}))       jmp_next_x_fp = px_to_fp(12'd64);
+    else if (jmp_next_x_s > $signed({1'b0, px_to_fp(12'd992)})) jmp_next_x_fp = px_to_fp(12'd992);
+    else                                                        jmp_next_x_fp = jmp_next_x_s[15:0];
 
-    if (jmp_step_y_s < 18'sd32)        jmp_sy_w = 12'd32;
-    else if (jmp_step_y_s > 18'sd1504) jmp_sy_w = 12'd1504;
-    else                               jmp_sy_w = jmp_step_y_s[11:0];
+    if (jmp_next_y_s < $signed({1'b0, px_to_fp(12'd32)}))        jmp_next_y_fp = px_to_fp(12'd32);
+    else if (jmp_next_y_s > $signed({1'b0, px_to_fp(12'd1504)})) jmp_next_y_fp = px_to_fp(12'd1504);
+    else                                                         jmp_next_y_fp = jmp_next_y_s[15:0];
+
+    jmp_sx_w = fp_to_px(jmp_next_x_fp);
+    jmp_sy_w = fp_to_px(jmp_next_y_fp);
 
     jmp_lead_dx_s = (jmp_cos_s > 7'sd8) ? $signed({1'b0, HERO_WALL_R}) :
                     (jmp_cos_s < -7'sd8) ? -$signed({1'b0, HERO_WALL_R}) : 13'sd0;
@@ -379,13 +386,8 @@ module game_engine #(
     jmp_lx_s = $signed({1'b0, jmp_sx_w}) + jmp_lead_dx_s;
     jmp_ly_s = $signed({1'b0, jmp_sy_w}) + jmp_lead_dy_s;
 
-    if (jmp_lx_s < 13'sd0)         jmp_lx_w = 12'd0;
-    else if (jmp_lx_s > 13'sd1023) jmp_lx_w = 12'd1023;
-    else                           jmp_lx_w = jmp_lx_s[11:0];
-
-    if (jmp_ly_s < 13'sd0)         jmp_ly_w = 12'd0;
-    else if (jmp_ly_s > 13'sd1535) jmp_ly_w = 12'd1535;
-    else                           jmp_ly_w = jmp_ly_s[11:0];
+    jmp_lx_w = jmp_lx_s[11:0];
+    jmp_ly_w = jmp_ly_s[11:0];
 
     jmp_mid_x_w = (yang_src_x_r + jump_best_x_r) >> 1;
     jmp_mid_y_w = (yang_src_y_r + jump_best_y_r) >> 1;
@@ -1117,8 +1119,12 @@ module game_engine #(
     m_cur_kt_w    = m_knock_timer[loop_idx[3:0]];
     m_cur_ku_w    = (m_cur_kt_w != 3'd0);
     m_cur_kb_w    = (m_kb_ticks[loop_idx[3:0]] != 3'd0);
-    m_kb_cx_s     = $signed({1'b0, m_cur_w.x_fp}) + ($signed(17'sd4) * $signed(dir32_cos_q5(kb_dir_r)));
-    m_kb_cy_s     = $signed({1'b0, m_cur_w.y_fp}) + ($signed(17'sd4) * $signed(dir32_sin_q5(kb_dir_r)));
+    kb_cos_s      = dir32_cos_q5(kb_dir_r);
+    kb_sin_s      = dir32_sin_q5(kb_dir_r);
+    kb_cos17_s    = {{10{kb_cos_s[6]}}, kb_cos_s};
+    kb_sin17_s    = {{10{kb_sin_s[6]}}, kb_sin_s};
+    m_kb_cx_s     = $signed({1'b0, m_cur_w.x_fp}) + (kb_cos17_s <<< 2);
+    m_kb_cy_s     = $signed({1'b0, m_cur_w.y_fp}) + (kb_sin17_s <<< 2);
     if (m_kb_cx_s < $signed({1'b0, px_to_fp(12'd64)}))       m_kb_nx_fp = px_to_fp(12'd64);
     else if (m_kb_cx_s > $signed({1'b0, px_to_fp(12'd992)})) m_kb_nx_fp = px_to_fp(12'd992);
     else                                                     m_kb_nx_fp = m_kb_cx_s[15:0];
@@ -1131,8 +1137,8 @@ module game_engine #(
     m_eff_ny_px_w = fp_to_px(m_eff_ny_fp);
 
     // Vanguard forced knockback candidate (6 px/f along kb_dir_r, Boss & Towers stay immovable!)
-    v_kb_cx_s     = $signed({1'b0, vanguard.x_fp}) + ($signed(17'sd3) * $signed(dir32_cos_q5(kb_dir_r)));
-    v_kb_cy_s     = $signed({1'b0, vanguard.y_fp}) + ($signed(17'sd3) * $signed(dir32_sin_q5(kb_dir_r)));
+    v_kb_cx_s     = $signed({1'b0, vanguard.x_fp}) + (kb_cos17_s <<< 1) + kb_cos17_s;
+    v_kb_cy_s     = $signed({1'b0, vanguard.y_fp}) + (kb_sin17_s <<< 1) + kb_sin17_s;
     if (v_kb_cx_s < $signed({1'b0, px_to_fp(12'd64)}))       v_kb_nx_fp = px_to_fp(12'd64);
     else if (v_kb_cx_s > $signed({1'b0, px_to_fp(12'd992)})) v_kb_nx_fp = px_to_fp(12'd992);
     else                                                     v_kb_nx_fp = v_kb_cx_s[15:0];
@@ -1355,9 +1361,10 @@ module game_engine #(
       m_ram_wd_w.team         = sp_team_w;
       m_ram_wd_w.lane         = sp_lane_w;
       m_ram_wd_w.mtype        = lut_mtype;
+      spawn_y_off_w           = {7'd0, spawn_sub_idx[1:0], 3'd0} + {9'd0, spawn_sub_idx[1:0], 1'd0};
       m_ram_wd_w.x_fp         = px_to_fp((sp_lane_w == LANE_LEFT) ? 12'd160 : 12'd728);
-      m_ram_wd_w.y_fp         = px_to_fp((sp_team_w == TEAM_1P) ? (12'd1352 + {10'd0, spawn_sub_idx[1:0]} * 12'd10)
-                                                                 : (12'd184  - {10'd0, spawn_sub_idx[1:0]} * 12'd10));
+      m_ram_wd_w.y_fp         = px_to_fp((sp_team_w == TEAM_1P) ? (12'd1352 + spawn_y_off_w)
+                                                                 : (12'd184  - spawn_y_off_w));
       m_ram_wd_w.facing_dir   = (sp_team_w == TEAM_1P) ? DIR_N : DIR_S;
       m_ram_wd_w.hp           = lut_mstats.max_hp;
       m_ram_wd_w.max_hp       = lut_mstats.max_hp;
@@ -1573,15 +1580,23 @@ module game_engine #(
       else if (eng_ce_r && (mf_state == MF_IDLE) && tick_pending_r)
         tick_pending_r <= 1'b0;
 
-      // Latch 1-tick SW0-7 reload pulses on 100 MHz domain so Master/Slave never miss them
-      if (p1_in.reload_req)
+      // Latch 1-tick SW0-7 reload pulses on 100 MHz domain so Master/Slave never miss them.
+      // Clear during non-PLAY phases, and keep latched across Wang LMB dash / Yang stun so
+      // the reload gesture is never silently dropped if completed mid-action!
+      if (phase != PHASE_PLAY)
+        p1_reload_pend_r <= 1'b0;
+      else if (p1_in.reload_req)
         p1_reload_pend_r <= 1'b1;
-      else if (eng_ce_r && mf_state == MF_WANG_SETTLE)
+      else if (eng_ce_r && mf_state == MF_WANG_SETTLE &&
+               (w_start_reload || !(wang_dash_active || (w_anim_val && w_anim_ovr == ANIM_LMB_CAST))))
         p1_reload_pend_r <= 1'b0;
 
-      if (p2_in.reload_req)
+      if (phase != PHASE_PLAY)
+        p2_reload_pend_r <= 1'b0;
+      else if (p2_in.reload_req)
         p2_reload_pend_r <= 1'b1;
-      else if (eng_ce_r && mf_state == MF_YANG_SETTLE && loop_idx == 5'd0)
+      else if (eng_ce_r && mf_state == MF_YANG_SETTLE && loop_idx == 5'd0 &&
+               (y_start_reload || heroes[1].stun_timer == 12'd0))
         p2_reload_pend_r <= 1'b0;
     end
   end
@@ -1689,6 +1704,8 @@ module game_engine #(
       jump_best_y_r          <= HERO_2P_SPAWN_Y;
       jump_prev_x_r          <= HERO_2P_SPAWN_X;
       jump_prev_y_r          <= HERO_2P_SPAWN_Y;
+      jump_cur_x_fp          <= px_to_fp(HERO_2P_SPAWN_X);
+      jump_cur_y_fp          <= px_to_fp(HERO_2P_SPAWN_Y);
       jump_best_tid_r        <= T_BASE;
       obs_blk_xy_r           <= 1'b0;
       obs_blk_xonly_r        <= 1'b0;
@@ -1834,20 +1851,20 @@ module game_engine #(
               if (arb_eff_dmg > 12'd0 &&
                   ((active_evt.src == DMG_SRC_HERO_1P && evt_hi == 1'b1) ||
                    (active_evt.src == DMG_SRC_HERO_2P && evt_hi == 1'b0))) begin
-                // Check only the 2 towers belonging to the attacked hero's team!
+                // Check only the 2 towers belonging to the attacked hero's team! (exact circle enforced in MF_TOWER_LOOP)
                 if (towers[evt_hi ? 2 : 0].alive &&
-                    in_circle(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
-                              TOWER_X[evt_hi ? 2 : 0], TOWER_Y[evt_hi ? 2 : 0], TOWER_RANGE_PX)) begin
+                    in_range(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
+                             TOWER_X[evt_hi ? 2 : 0], TOWER_Y[evt_hi ? 2 : 0], TOWER_RANGE_PX)) begin
                   towers[evt_hi ? 2 : 0].aggro_hero <= 1'b1;
                 end
                 if (towers[evt_hi ? 3 : 1].alive &&
-                    in_circle(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
-                              TOWER_X[evt_hi ? 3 : 1], TOWER_Y[evt_hi ? 3 : 1], TOWER_RANGE_PX)) begin
+                    in_range(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
+                             TOWER_X[evt_hi ? 3 : 1], TOWER_Y[evt_hi ? 3 : 1], TOWER_RANGE_PX)) begin
                   towers[evt_hi ? 3 : 1].aggro_hero <= 1'b1;
                 end
                 if (nexus[evt_hi].alive &&
-                    in_circle(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
-                              evt_hi ? NEXUS_2P_X : NEXUS_1P_X, evt_hi ? NEXUS_2P_Y : NEXUS_1P_Y, NEXUS_RANGE_PX)) begin
+                    in_range(fp_to_px(heroes[evt_ki].x_fp), fp_to_px(heroes[evt_ki].y_fp),
+                             evt_hi ? NEXUS_2P_X : NEXUS_1P_X, evt_hi ? NEXUS_2P_Y : NEXUS_1P_Y, NEXUS_RANGE_PX)) begin
                   nexus[evt_hi].aggro_hero <= 1'b1;
                 end
               end
@@ -2559,6 +2576,8 @@ module game_engine #(
               jump_hit_wall_r     <= 1'b0;
               jump_best_x_r       <= fp_to_px(heroes[1].x_fp);
               jump_best_y_r       <= fp_to_px(heroes[1].y_fp);
+              jump_cur_x_fp       <= px_to_fp(fp_to_px(heroes[1].x_fp));
+              jump_cur_y_fp       <= px_to_fp(fp_to_px(heroes[1].y_fp));
               jump_best_tid_r     <= T_BASE;
               loop_idx            <= 5'd1;
             end else begin
@@ -2578,6 +2597,8 @@ module game_engine #(
           end else if (loop_idx <= 5'd17) begin
             // Cycles 1..17: 16-step wall-stopped ray-march (center + leading +HERO_WALL_R edge)
             if (loop_idx <= 5'd16) begin
+              jump_cur_x_fp <= jmp_next_x_fp;
+              jump_cur_y_fp <= jmp_next_y_fp;
               jump_prev_x_r <= jmp_sx_w;
               jump_prev_y_r <= jmp_sy_w;
             end

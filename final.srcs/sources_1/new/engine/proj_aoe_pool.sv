@@ -41,7 +41,7 @@ module proj_aoe_pool (
   fp_px_t               next_x_fp, next_y_fp;
   px_t                  nx, ny, cx, cy;
   logic                 wall_blocked;
-  logic signed [22:0]   spawn_vx_full, spawn_vy_full;
+  (* use_dsp = "yes" *) logic signed [22:0] spawn_vx_full, spawn_vy_full;
   px_t                  step_px_w, hit_r_w, nex_x_w, nex_y_w;
   team_e                enemy_t_w;
   logic                 alloc_found, aoe_alloc_found;

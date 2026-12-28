@@ -24,18 +24,25 @@ module entity_stat_lut (
 
   // Clamp game_min to 30 so boss_max_hp (4200 + 400*30 = 16200) fits in 14-bit hp_t
   // and cannon_max_hp (950 + 100*30 = 3950) fits in 12-bit minion_net_t.hp.
-  logic [4:0] min_c;
-  logic [13:0] min_u14;
-  logic [11:0] min_u12;
+  logic [4:0]  min_c;
+  logic [13:0] m60, m40, m100, m200, m400;
+  logic [11:0] m6, m8, m12, cannon_atk;
 
   always_comb begin
-    min_c   = (game_min > 5'd30) ? 5'd30 : game_min;
-    min_u14 = {9'd0, min_c};
-    min_u12 = {7'd0, min_c};
+    min_c      = (game_min > 5'd30) ? 5'd30 : game_min;
+    m60        = {3'd0, min_c, 6'd0} - {7'd0, min_c, 2'd0};
+    m6         = {5'd0, min_c, 2'd0} + {6'd0, min_c, 1'd0};
+    m40        = {4'd0, min_c, 5'd0} + {6'd0, min_c, 3'd0};
+    m8         = {4'd0, min_c, 3'd0};
+    m100       = {3'd0, min_c, 6'd0} + {4'd0, min_c, 5'd0} + {7'd0, min_c, 2'd0};
+    m12        = {4'd0, min_c, 3'd0} + {5'd0, min_c, 2'd0};
+    cannon_atk = 12'd95 + m12;
+    m200       = {2'd0, min_c, 7'd0} + {3'd0, min_c, 6'd0} + {6'd0, min_c, 3'd0};
+    m400       = {m200[12:0], 1'b0};
   end
 
   // --------------------------------------------------------------------------
-  // Minion Stats by Type & Game Minute
+  // Minion Stats by Type & Game Minute (pure shift-add, 0 multipliers!)
   // --------------------------------------------------------------------------
   // Melee  : HP = 520 +  60*min, ATK = 45 +  6*min, CD 1.2s, Range  35 px, EXP 45/60
   // Ranged : HP = 360 +  40*min, ATK = 65 +  8*min, CD 1.3s, Range 130 px, EXP 55/75
@@ -46,9 +53,9 @@ module entity_stat_lut (
 
     unique case (minion_type)
       MINION_MELEE: begin
-        minion_stats.max_hp        = 14'd520 + (min_u14 * 14'd60);
-        minion_stats.atk_dmg       = 12'd45  + (min_u12 * 12'd6);
-        minion_stats.tower_atk_dmg = 12'd45  + (min_u12 * 12'd6);
+        minion_stats.max_hp        = 14'd520 + m60;
+        minion_stats.atk_dmg       = 12'd45  + m6;
+        minion_stats.tower_atk_dmg = 12'd45  + m6;
         minion_stats.atk_cd_ticks  = MELEE_ATK_CD_TICKS;
         minion_stats.range_px      = MELEE_RANGE_PX;
         minion_stats.exp_passive   = MELEE_EXP_PASSIVE;
@@ -56,9 +63,9 @@ module entity_stat_lut (
       end
 
       MINION_RANGED: begin
-        minion_stats.max_hp        = 14'd360 + (min_u14 * 14'd40);
-        minion_stats.atk_dmg       = 12'd65  + (min_u12 * 12'd8);
-        minion_stats.tower_atk_dmg = 12'd65  + (min_u12 * 12'd8);
+        minion_stats.max_hp        = 14'd360 + m40;
+        minion_stats.atk_dmg       = 12'd65  + m8;
+        minion_stats.tower_atk_dmg = 12'd65  + m8;
         minion_stats.atk_cd_ticks  = RANGED_ATK_CD_TICKS;
         minion_stats.range_px      = RANGED_RANGE_PX;
         minion_stats.exp_passive   = RANGED_EXP_PASSIVE;
@@ -66,11 +73,10 @@ module entity_stat_lut (
       end
 
       MINION_CANNON: begin
-        minion_stats.max_hp        = 14'd950 + (min_u14 * 14'd100);
-        minion_stats.atk_dmg       = 12'd95  + (min_u12 * 12'd12);
+        minion_stats.max_hp        = 14'd950 + m100;
+        minion_stats.atk_dmg       = cannon_atk;
         // 1.5x tower damage = atk + (atk >> 1): exact shift-add, no divider
-        minion_stats.tower_atk_dmg = (12'd95 + (min_u12 * 12'd12))
-                                   + ((12'd95 + (min_u12 * 12'd12)) >> 1);
+        minion_stats.tower_atk_dmg = cannon_atk + (cannon_atk >> 1);
         minion_stats.atk_cd_ticks  = CANNON_ATK_CD_TICKS;
         minion_stats.range_px      = CANNON_RANGE_PX;
         minion_stats.exp_passive   = CANNON_EXP_PASSIVE;
@@ -93,8 +99,8 @@ module entity_stat_lut (
   // dyy Boss & dyy Vanguard Max HP by Game Minute
   // --------------------------------------------------------------------------
   always_comb begin
-    boss_max_hp     = 14'd4200 + (min_u14 * 14'd400);
-    vanguard_max_hp = 14'd2600 + (min_u14 * 14'd200);
+    boss_max_hp     = 14'd4200 + m400;
+    vanguard_max_hp = 14'd2600 + m200;
   end
 
   // --------------------------------------------------------------------------

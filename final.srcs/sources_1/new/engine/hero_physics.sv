@@ -53,6 +53,8 @@ module hero_physics (
 
   fp_px_t             base_spd_fp, eff_spd_fp;
   logic signed [16:0] cand_x_fp, cand_y_fp;
+  logic signed [6:0]  dash_cos_s, dash_sin_s;
+  logic signed [16:0] dash_cos17_s, dash_sin17_s;
   px_t                cur_x, cur_y, try_x, try_y, mid_x, mid_y;
   logic [3:0]         final_tid;
   logic               ok_xy, ok_xonly, ok_yonly, ok_mid;
@@ -87,8 +89,12 @@ module hero_physics (
       eff_spd_fp = (eff_spd_fp >> 1) + (eff_spd_fp >> 3) + (eff_spd_fp >> 4);
     end
 
-    cand_x_fp = $signed({1'b0, hero_in.x_fp});
-    cand_y_fp = $signed({1'b0, hero_in.y_fp});
+    cand_x_fp    = $signed({1'b0, hero_in.x_fp});
+    cand_y_fp    = $signed({1'b0, hero_in.y_fp});
+    dash_cos_s   = dir32_cos_q5(dash_dir32);
+    dash_sin_s   = dir32_sin_q5(dash_dir32);
+    dash_cos17_s = {{10{dash_cos_s[6]}}, dash_cos_s};
+    dash_sin17_s = {{10{dash_sin_s[6]}}, dash_sin_s};
 
     if (!hero_in.alive) begin
       cand_x_fp = $signed({1'b0, hero_in.x_fp});
@@ -100,8 +106,8 @@ module hero_physics (
       cand_x_fp = $signed({1'b0, hero_in.x_fp}) + ($signed(17'sd70) * $signed(dir32_cos_q5(backhop_dir32)));
       cand_y_fp = $signed({1'b0, hero_in.y_fp}) + ($signed(17'sd70) * $signed(dir32_sin_q5(backhop_dir32)));
     end else if (dash_active) begin
-      cand_x_fp = $signed({1'b0, hero_in.x_fp}) + ($signed(17'sd5) * $signed(dir32_cos_q5(dash_dir32)));
-      cand_y_fp = $signed({1'b0, hero_in.y_fp}) + ($signed(17'sd5) * $signed(dir32_sin_q5(dash_dir32)));
+      cand_x_fp = $signed({1'b0, hero_in.x_fp}) + ((dash_cos17_s <<< 2) + dash_cos17_s);
+      cand_y_fp = $signed({1'b0, hero_in.y_fp}) + ((dash_sin17_s <<< 2) + dash_sin17_s);
     end else if (hero_in.stun_timer == 12'd0 && hero_in.anim_state != ANIM_LMB_CHARGE) begin
       if (p_in.move_dx > 0)      cand_x_fp = $signed({1'b0, hero_in.x_fp}) + $signed({1'b0, eff_spd_fp});
       else if (p_in.move_dx < 0) cand_x_fp = $signed({1'b0, hero_in.x_fp}) - $signed({1'b0, eff_spd_fp});
