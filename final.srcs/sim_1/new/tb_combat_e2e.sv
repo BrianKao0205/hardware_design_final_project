@@ -200,6 +200,10 @@ module tb_combat_e2e;
                state_pkt.heroes[1].stunned, state_pkt.heroes[1].blinded);
       errs++;
     end
+    if (state_pkt.heroes[0].mmb_cd_sec !== 6'd35) begin
+      $display("[FAIL] Wang EMP mmb_cd_sec=%0d (exp 35)", state_pkt.heroes[0].mmb_cd_sec);
+      errs++;
+    end
 
     // Test 2c: Wang pressing trigger_aa mid-LMB-dash -> EMP Blind fires cleanly right after dash ends!
     u_eng.heroes[0].mmb_cd      = 12'd0;
@@ -379,6 +383,10 @@ module tb_combat_e2e;
     step_frames(1);
     p1_in.mouse_l = 1'b0;
     step_frames(10);
+    if (state_pkt.heroes[0].lmb_cd_sec !== 4'd10) begin
+      $display("[FAIL] Wang LMB lmb_cd_sec=%0d (exp 10)", state_pkt.heroes[0].lmb_cd_sec);
+      errs++;
+    end
     if (!state_pkt.minions[1].knocked_up || state_pkt.minions[1].x < 12'd530 || state_pkt.minions[1].hp >= 12'd800) begin
       $display("[FAIL] Wang LMB did not knock back + knock up minion (ku=%0b x=%0d y=%0d hp=%0d)",
                state_pkt.minions[1].knocked_up, state_pkt.minions[1].x, state_pkt.minions[1].y, state_pkt.minions[1].hp);

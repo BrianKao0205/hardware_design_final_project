@@ -841,7 +841,7 @@ package game_pkg;
     logic        [7:0] checksum;
   } input_pkt_t;
 
-  // Hero snapshot (112 bits = 14 bytes exact)
+  // Hero snapshot (128 bits = 16 bytes exact)
   typedef struct packed {
     logic        alive;
     px_t         x;
@@ -866,6 +866,10 @@ package game_pkg;
     logic [2:0]  skill_ready_mask;
     logic [3:0]  exp_ratio_q4;
     logic        god_mode;
+    logic [3:0]  lmb_cd_sec; // 0..15s remaining
+    logic [3:0]  rmb_cd_sec; // 0..15s remaining
+    logic [5:0]  mmb_cd_sec; // 0..63s remaining (Wang max 35s, Yang max 30s)
+    logic [1:0]  cd_rsvd;
   } hero_net_t;
 
   // Minion snapshot (48 bits = 6 bytes exact)

@@ -78,7 +78,7 @@ module tb_stat_lut;
     check_eq("input_pkt byte aligned", INPUT_PKT_BITS % 8, 0);
     check_eq("state_pkt byte aligned", STATE_PKT_BITS % 8, 0);
     check_eq("input_pkt bytes",        INPUT_PKT_BYTES, 7);
-    check_eq("state_pkt bytes",        STATE_PKT_BYTES, 238);
+    check_eq("state_pkt bytes",        STATE_PKT_BYTES, 242);
 
     // 2. Fixed-Point Conversion Checks
     check_eq("px_to_fp(100)", px_to_fp(12'd100), 1600);

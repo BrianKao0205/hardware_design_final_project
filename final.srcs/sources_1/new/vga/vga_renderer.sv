@@ -284,6 +284,7 @@ module vga_renderer #(
   logic [19:0] bcd_out_w;
   logic [19:0] thud_hp_bcd_r, thud_max_bcd_r;
   logic [15:0] pop_bcd_r [MAX_DMG_POPUPS];
+  logic [15:0] gsec_bcd_r;
 
   always_comb begin
     case (v_cnt[2:0])
@@ -291,7 +292,8 @@ module vga_renderer #(
       3'd2:    bcd_in_w = state.target_hud[VIEWER_IDX].max_hp;
       3'd3:    bcd_in_w = {2'd0, state.dmg_popups[0].dmg};
       3'd4:    bcd_in_w = {2'd0, state.dmg_popups[1].dmg};
-      default: bcd_in_w = {2'd0, state.dmg_popups[2].dmg};
+      3'd5:    bcd_in_w = {2'd0, state.dmg_popups[2].dmg};
+      default: bcd_in_w = {2'd0, state.game_sec};
     endcase
     bcd_out_w = bin14_to_bcd5(bcd_in_w);
   end
@@ -300,6 +302,7 @@ module vga_renderer #(
     if (!rst_n) begin
       thud_hp_bcd_r  <= 20'd0;
       thud_max_bcd_r <= 20'd0;
+      gsec_bcd_r     <= 16'd0;
       for (int k = 0; k < MAX_DMG_POPUPS; k++) pop_bcd_r[k] <= 16'd0;
     end else if (pix_en && h_cnt == 10'd0) begin
       if (v_cnt == 10'd481)      thud_hp_bcd_r  <= bcd_out_w;
@@ -307,6 +310,7 @@ module vga_renderer #(
       else if (v_cnt == 10'd483) pop_bcd_r[0]   <= bcd_out_w[15:0];
       else if (v_cnt == 10'd484) pop_bcd_r[1]   <= bcd_out_w[15:0];
       else if (v_cnt == 10'd485) pop_bcd_r[2]   <= bcd_out_w[15:0];
+      else if (v_cnt == 10'd486) gsec_bcd_r     <= bcd_out_w[15:0];
     end
   end
 
@@ -1290,7 +1294,12 @@ module vga_renderer #(
   logic [2:0]         sk_ci_c;
   logic [1:0]         sk_cx_c;
   logic [4:0]         sk_ch_c;
-  logic [5:0]         sk_tx_x0_c, sk_tx_off_c;
+  logic [5:0]         sk_tx_x0_c, sk_tx_off_c, sk_cd_sec_c, sk_cd_disp_c;
+  logic [2:0]         sk_cd_tens_c;
+  logic [3:0]         sk_cd_ones_c;
+  logic [5:0]         tm_x_c;
+  logic [4:0]         tm_y_c;
+  logic               tm_has3_c, tm_has2_c, tm_has1_c;
   logic [5:0]         am_x_c, am_tx_x0_c, am_tx_off_c;
   logic [2:0]         am_ci_c;
   logic [1:0]         am_cx_c;
@@ -1804,6 +1813,15 @@ module vga_renderer #(
     sk_ch_c        = CH_SPACE;
     sk_tx_x0_c     = 6'd11;
     sk_tx_off_c    = 6'd0;
+    sk_cd_sec_c    = 6'd0;
+    sk_cd_disp_c   = 6'd1;
+    sk_cd_tens_c   = 3'd0;
+    sk_cd_ones_c   = 4'd1;
+    tm_x_c         = 6'd0;
+    tm_y_c         = 5'd0;
+    tm_has3_c      = (gsec_bcd_r[15:12] != 4'd0);
+    tm_has2_c      = tm_has3_c || (gsec_bcd_r[11:8] != 4'd0);
+    tm_has1_c      = tm_has2_c || (gsec_bcd_r[7:4]  != 4'd0);
     am_x_c         = 6'd0;
     am_tx_x0_c     = 6'd16;
     am_tx_off_c    = 6'd0;
@@ -2896,6 +2914,34 @@ module vga_renderer #(
           endcase
         end
       end
+    end else if (state.phase != PHASE_WAIT &&
+                 hc_s1 >= 10'd580 && hc_s1 <= 10'd633 && vc_s1 >= 10'd22 && vc_s1 <= 10'd37) begin
+      // Top-Right Match Elapsed Timer Pill (seconds + 'S', e.g. "  125S")
+      tm_x_c    = hc_s1 - 10'd580; // 0..53
+      tm_y_c    = vc_s1 - 10'd22;  // 0..15
+      hud_hit_c = 1'b1;
+      if (tm_x_c == 6'd0 || tm_x_c == 6'd53 || tm_y_c == 5'd0 || tm_y_c == 5'd15) begin
+        hud_rgb_c = 12'h678;
+      end else begin
+        hud_rgb_c = 12'h112;
+        if (tm_x_c >= 6'd7 && tm_x_c < 6'd47 && tm_y_c >= 5'd3 && tm_y_c < 5'd13) begin
+          t_char_slot_c = {1'b0, (tm_x_c - 6'd7) >> 3}; // 0..4
+          t_col_c       = ((tm_x_c - 6'd7) & 6'd7) >> 1;
+          t_row_c       = (tm_y_c - 5'd3) >> 1;
+          case (t_char_slot_c)
+            4'd0:    t_ch_c = tm_has3_c ? {1'b0, gsec_bcd_r[15:12]} : CH_SPACE;
+            4'd1:    t_ch_c = tm_has2_c ? {1'b0, gsec_bcd_r[11:8]}  : CH_SPACE;
+            4'd2:    t_ch_c = tm_has1_c ? {1'b0, gsec_bcd_r[7:4]}   : CH_SPACE;
+            4'd3:    t_ch_c = {1'b0, gsec_bcd_r[3:0]};
+            default: t_ch_c = CH_S;
+          endcase
+          if (t_col_c < 2'd3 && t_ch_c != CH_SPACE) begin
+            g_req_c = 1'b1; g_is_hud_c = 1'b1; g_is_pop_c = 1'b0;
+            g_ch_c  = t_ch_c; g_row_c = t_row_c; g_col_c = t_col_c;
+            g_fg_c  = (t_char_slot_c == 4'd4) ? 12'hFC6 : 12'hFF8;
+          end
+        end
+      end
     end else if (vc_s1 >= 10'd448) begin
       hud_hit_c = 1'b1;
       hud_rgb_c = 12'h112;
@@ -2964,11 +3010,21 @@ module vga_renderer #(
           hud_rgb_c = sk_border_c;
         end else begin
           hud_rgb_c = sk_usable_c ? 12'h122 : 12'h112;
-          // Shared text X offset across top ("LMB"/"RMB"/"PMOD") & bottom ("CD"/3-char/4-char) rows
+          sk_cd_sec_c = (sk_slot_c == 2'd0) ? {2'd0, state.heroes[VIEWER_IDX].lmb_cd_sec} :
+                        (sk_slot_c == 2'd1) ? {2'd0, state.heroes[VIEWER_IDX].rmb_cd_sec} :
+                                              state.heroes[VIEWER_IDX].mmb_cd_sec;
+          sk_cd_disp_c = (sk_cd_sec_c == 6'd0) ? 6'd1 : sk_cd_sec_c;
+          if      (sk_cd_disp_c >= 6'd50) begin sk_cd_tens_c = 3'd5; sk_cd_ones_c = sk_cd_disp_c - 6'd50; end
+          else if (sk_cd_disp_c >= 6'd40) begin sk_cd_tens_c = 3'd4; sk_cd_ones_c = sk_cd_disp_c - 6'd40; end
+          else if (sk_cd_disp_c >= 6'd30) begin sk_cd_tens_c = 3'd3; sk_cd_ones_c = sk_cd_disp_c - 6'd30; end
+          else if (sk_cd_disp_c >= 6'd20) begin sk_cd_tens_c = 3'd2; sk_cd_ones_c = sk_cd_disp_c - 6'd20; end
+          else if (sk_cd_disp_c >= 6'd10) begin sk_cd_tens_c = 3'd1; sk_cd_ones_c = sk_cd_disp_c - 6'd10; end
+          else                            begin sk_cd_tens_c = 3'd0; sk_cd_ones_c = sk_cd_disp_c[3:0];  end
+          // Shared text X offset across top ("LMB"/"RMB"/"PMOD") & bottom ("CD   NNS"/3-char/4-char) rows
           if (sk_y_c <= 5'd6)
             sk_tx_x0_c = (sk_slot_c == 2'd2) ? 6'd11 : 6'd13;
           else if (!sk_rdy_c && !sk_locked_c)
-            sk_tx_x0_c = 6'd15;
+            sk_tx_x0_c = (sk_x_c >= 6'd24) ? 6'd24 : 6'd3;
           else if (sk_locked_c || sk_no_ammo_c || (VIEWER_IDX == 1'b0))
             sk_tx_x0_c = 6'd13;
           else
@@ -3012,10 +3068,18 @@ module vga_renderer #(
           // Bottom row: Status / Skill Name ("LV4" / "CD" / "REL" / "RAM" / "AOE" / "EMP" / "SNIP" / "SLOW" / "WARP")
           else if (sk_y_c >= 5'd21 && sk_y_c <= 5'd25) begin
             if (!sk_rdy_c && !sk_locked_c) begin
-              if (sk_x_c >= 6'd15 && sk_x_c < 6'd23 && sk_cx_c < 2'd3) begin
+              if (sk_x_c >= 6'd3 && sk_x_c < 6'd11 && sk_cx_c < 2'd3) begin
                 g_req_c = 1'b1; g_is_hud_c = 1'b1; g_is_pop_c = 1'b0;
                 g_ch_c  = (sk_ci_c == 3'd0) ? CH_C : CH_D;
                 g_row_c = sk_y_c - 5'd21; g_col_c = sk_cx_c; g_fg_c = 12'hF55;
+              end else if (sk_x_c >= 6'd24 && sk_x_c < 6'd36 && sk_cx_c < 2'd3) begin
+                sk_ch_c = (sk_ci_c == 3'd0) ? ((sk_cd_tens_c > 3'd0) ? {2'd0, sk_cd_tens_c} : CH_SPACE) :
+                          (sk_ci_c == 3'd1) ? {1'b0, sk_cd_ones_c} : CH_S;
+                if (sk_ch_c != CH_SPACE) begin
+                  g_req_c = 1'b1; g_is_hud_c = 1'b1; g_is_pop_c = 1'b0;
+                  g_ch_c  = sk_ch_c; g_row_c = sk_y_c - 5'd21; g_col_c = sk_cx_c;
+                  g_fg_c  = (sk_ci_c == 3'd2) ? 12'hFC6 : 12'hFF4;
+                end
               end
             end else if (sk_locked_c || sk_no_ammo_c || (VIEWER_IDX == 1'b0)) begin
               if (sk_x_c >= 6'd13 && sk_x_c < 6'd25) begin

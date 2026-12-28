@@ -1006,6 +1006,26 @@ module game_engine #(
   hp_t         pack_num_w, pack_den_w;
   logic [3:0]  pack_q4_w;
 
+  // Shared single DSP ceil(ticks/60) converter for skill CD seconds (cycles 0..5 -> 1 DSP!)
+  tick12_t     pack_cd_ticks_w;
+  logic [12:0] pack_cd_adj_w;
+  (* use_dsp = "yes" *) logic [24:0] pack_cd_prod_w;
+  logic [5:0]  pack_cd_sec_w;
+
+  always_comb begin
+    case (loop_idx[2:0])
+      3'd0:    pack_cd_ticks_w = heroes[0].lmb_cd;
+      3'd1:    pack_cd_ticks_w = heroes[0].rmb_cd;
+      3'd2:    pack_cd_ticks_w = heroes[0].mmb_cd;
+      3'd3:    pack_cd_ticks_w = heroes[1].lmb_cd;
+      3'd4:    pack_cd_ticks_w = heroes[1].rmb_cd;
+      default: pack_cd_ticks_w = heroes[1].mmb_cd;
+    endcase
+    pack_cd_adj_w  = {1'b0, pack_cd_ticks_w} + 13'd59;
+    pack_cd_prod_w = pack_cd_adj_w * 12'd2185;
+    pack_cd_sec_w  = pack_cd_prod_w[22:17];
+  end
+
   // Damage popup coordinates/amount & shared per-player target HUD pack helper
   px_t         pop_x_w, pop_y_w;
   dmg_t        pop_dmg_w;
@@ -3207,6 +3227,7 @@ module game_engine #(
                                                        (hst_arr[h].rmb_unlocked && heroes[h].rmb_cd == 12'd0),
                                                        (heroes[h].lmb_cd == 12'd0)};
               state_pkt.heroes[h].god_mode         <= (h == 0) ? p1_in_eng.god_mode : p2_in_eng.god_mode;
+              state_pkt.heroes[h].cd_rsvd          <= 2'd0;
             end
 
             state_pkt.boss.alive          <= boss.alive;
@@ -3277,6 +3298,17 @@ module game_engine #(
           end else if (loop_idx == 5'd20 || loop_idx == 5'd21) begin
             state_pkt.target_hud[loop_idx[0]] <= pack_thud_w;
           end
+
+          // Time-multiplex single DSP ceil(ticks/60) across cycles 0..5 (zero extra cycles!)
+          case (loop_idx)
+            5'd0:    state_pkt.heroes[0].lmb_cd_sec <= pack_cd_sec_w[3:0];
+            5'd1:    state_pkt.heroes[0].rmb_cd_sec <= pack_cd_sec_w[3:0];
+            5'd2:    state_pkt.heroes[0].mmb_cd_sec <= pack_cd_sec_w;
+            5'd3:    state_pkt.heroes[1].lmb_cd_sec <= pack_cd_sec_w[3:0];
+            5'd4:    state_pkt.heroes[1].rmb_cd_sec <= pack_cd_sec_w[3:0];
+            5'd5:    state_pkt.heroes[1].mmb_cd_sec <= pack_cd_sec_w;
+            default: ;
+          endcase
 
           if (loop_idx == 5'd21) begin
             loop_idx        <= 5'd0;
