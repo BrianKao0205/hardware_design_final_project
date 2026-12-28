@@ -257,6 +257,7 @@ package game_pkg;
 
   // Symmetric Entity Hitbox Half-Widths / Radii (1P == 2P guaranteed!)
   localparam px_t HITBOX_HERO_R   = 12'd18; // 36x36 core box (64x64 Hero sprites)
+  localparam px_t HERO_WALL_R     = 12'd8;  // 16x16 terrain wall-collision box (prevents corner clipping)
   localparam px_t HITBOX_MINION_R = 12'd12; // 24x24 core box (32x32 Minion sprites)
   localparam px_t HITBOX_TOWER_R  = 12'd26; // 52x52 base box (64x64 Tower sprites)
   localparam px_t HITBOX_BOSS_R   = 12'd24; // 48x48 core box (64x64 Boss sprite)
@@ -305,14 +306,15 @@ package game_pkg;
   localparam int      NEXUS_DR_1TOWER_PCT     = 40;
   localparam int      NEXUS_DR_0TOWER_PCT     = 0;
   localparam px_t     NO_MINION_RADIUS_PX     = 12'd96;   // 6 tiles backdoor radius
-  localparam int      NO_MINION_DR_PCT        = 60;
+  localparam int      NO_MINION_DR_PCT        = 95;
   localparam px_t     NEXUS_RANGE_PX          = 12'd96;   // 6 tiles circle
   localparam tick12_t NEXUS_ATK_CD_TICKS      = 12'd54;   // 0.9s (faster than Tower)
   localparam dmg_t    NEXUS_MINION_DMG        = 12'd260;  // Higher than Tower (220)
   localparam dmg_t    NEXUS_HERO_BONUS_DMG    = 12'd100;  // +100 over Tower (500/660/820/980)
 
   // --- 02 Towers: 高為元 (5-tile radius circle = 80 px) ---
-  localparam hp_t     TOWER_MAX_HP            = 14'd3000;
+  localparam hp_t     TOWER_MAX_HP            = 14'd4000;
+  localparam dmg_t    HERO_STRUCT_AA_DMG      = 12'd150;  // Fixed hero AA dmg vs Tower/Nexus (independent of level)
   localparam px_t     TOWER_RANGE_PX          = 12'd80;   // 5 tiles * 16 px = 80 px circle
   localparam tick12_t TOWER_ATK_CD_TICKS      = 12'd60;   // 1.0s
   localparam fp_px_t  TOWER_PROJ_SPD_FP       = 16'd160;  // 10.0 px/f
@@ -355,7 +357,7 @@ package game_pkg;
   localparam fp_px_t  WANG_SPD_FP             = 16'd51;   // ~3.2 px/f
   localparam tick12_t WANG_OOC_TICKS          = 12'd300;  // 5.0s
   localparam tick12_t WANG_AA_CD_TICKS        = 12'd45;   // 0.75s
-  localparam px_t     WANG_AA_RANGE_PX        = 12'd90;
+  localparam px_t     WANG_AA_RANGE_PX        = 12'd110;
   localparam tick12_t WANG_AA3_CD_REDUCE      = 12'd60;   // -1.0s LMB CD
   localparam logic [2:0] WANG_MAG_SIZE        = 3'd6;     // 6 charges on LED0-5 (SW0-7 reload)
   localparam tick12_t WANG_RELOAD_TICKS       = 12'd72;   // 1.2s
@@ -625,6 +627,7 @@ package game_pkg;
     logic              reload_req;
     logic              sw_all_up;
     logic              cover_btn;
+    logic              god_mode;
   } player_input_t;
 
   // Standardized Combat Event passed from Skill/Pool/Unit controllers to Combat Arbiter
@@ -831,7 +834,8 @@ package game_pkg;
     logic              reload_req;
     logic              sw_all_up;
     logic              cover_btn;
-    logic        [5:0] rsvd;
+    logic              god_mode;
+    logic        [4:0] rsvd;
     logic        [7:0] checksum;
   } input_pkt_t;
 
@@ -859,7 +863,7 @@ package game_pkg;
     logic [2:0]  ammo;
     logic [2:0]  skill_ready_mask;
     logic [3:0]  exp_ratio_q4;
-    logic        rsvd;
+    logic        god_mode;
   } hero_net_t;
 
   // Minion snapshot (48 bits = 6 bytes exact)

@@ -12,7 +12,7 @@
 
 module top_master (
   input  logic        clk,          // 100 MHz Basys 3 clock (W5)
-  input  logic [15:0] sw,           // SW14=Reset, SW15=Button fallback, SW0-7 unused on Master
+  input  logic [15:0] sw,           // SW0-7=Reload, SW0-9 all UP=God Mode, SW12=Mute, SW13=Skip, SW14=Reset, SW15=Btn fallback
   input  logic        btnU,
   input  logic        btnD,
   input  logic        btnL,
@@ -125,6 +125,7 @@ module top_master (
     .ps2_clk          (ps2_clk),
     .ps2_data         (ps2_data),
     .sw_reload        (sw[7:0]),
+    .sw_god_hi        (sw[9:8]),
     .p_in             (p1_in)
   );
 
@@ -184,7 +185,7 @@ module top_master (
   board_ui #(.IS_SLAVE_2P(1'b0)) u_ui_1p (
     .clk              (clk),
     .rst_n            (rst_n),
-    .hero_hp          (state_pkt.heroes[0].hp),
+    .hero_hp          (state_pkt.heroes[0].god_mode ? 14'd9999 : state_pkt.heroes[0].hp),
     .ammo_cnt         (state_pkt.heroes[0].ammo),
     .skill_ready_mask (state_pkt.heroes[0].skill_ready_mask),
     .reloading        (state_pkt.heroes[0].reloading),

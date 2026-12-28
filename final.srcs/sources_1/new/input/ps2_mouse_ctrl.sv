@@ -220,8 +220,8 @@ module ps2_mouse_ctrl (
               rx_shift <= {ps2_dat_in, rx_shift[10:1]};
               bit_cnt  <= bit_cnt + 4'd1;
             end
-          end else if (bit_cnt != 4'd0) begin
-            // Inter-bit watchdog reset (~5 ms) prevents stuck alignment
+          end else if (bit_cnt != 4'd0 || pkt_idx != 2'd0) begin
+            // Inter-bit & inter-byte watchdog reset (~5 ms) prevents stuck byte alignment
             if (timer >= 20'd500_000) begin
               bit_cnt <= 4'd0;
               pkt_idx <= 2'd0;

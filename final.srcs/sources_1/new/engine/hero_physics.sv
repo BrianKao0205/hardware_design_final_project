@@ -31,6 +31,9 @@ module hero_physics (
   input  logic                    obs_blk_xonly,
   input  logic                    obs_blk_yonly,
   input  logic                    obs_blk_mid,
+  input  logic                    wall_blk_xy    = 1'b0,
+  input  logic                    wall_blk_xonly = 1'b0,
+  input  logic                    wall_blk_yonly = 1'b0,
   output game_pkg::px_t           try_x_out,
   output game_pkg::px_t           try_y_out,
   output game_pkg::px_t           mid_x_out,
@@ -129,10 +132,10 @@ module hero_physics (
     addr_yonly = {try_y[10:TILE_SHIFT], cur_x[9:TILE_SHIFT]};
     addr_mid   = {mid_y[10:TILE_SHIFT], mid_x[9:TILE_SHIFT]};
 
-    // Combined terrain + solid entity obstacle clearance flags
-    ok_xy    = is_walkable(tile_xy)    && !obs_blk_xy;
-    ok_xonly = is_walkable(tile_xonly) && !obs_blk_xonly;
-    ok_yonly = is_walkable(tile_yonly) && !obs_blk_yonly;
+    // Combined terrain (center + 4-corner HERO_WALL_R box) + solid entity obstacle clearance flags
+    ok_xy    = is_walkable(tile_xy)    && !wall_blk_xy    && !obs_blk_xy;
+    ok_xonly = is_walkable(tile_xonly) && !wall_blk_xonly && !obs_blk_xonly;
+    ok_yonly = is_walkable(tile_yonly) && !wall_blk_yonly && !obs_blk_yonly;
     ok_mid   = is_walkable(tile_mid)   && !obs_blk_mid;
 
     // Resolve movement using fetched map_tiles.mem tile IDs + solid obstacle masks
@@ -142,14 +145,12 @@ module hero_physics (
     final_tid = tile_xy;
 
     if (blink_pulse || backhop_pulse) begin
-      // Blink & Backhop can jump across T_STONE barriers if landing is walkable & clear
-      // Backhop cannot cross deep T_VOID unopen area
-      if (ok_xy && !(backhop_pulse && tile_mid == T_VOID)) begin
+      // No wall-crossing: require both destination and midpoint clear (MF_YANG_SETTLE ray-marches separately)
+      if (ok_xy && ok_mid) begin
         next_x_fp = cand_x_fp[15:0];
         next_y_fp = cand_y_fp[15:0];
         final_tid = tile_xy;
       end else if (ok_mid) begin
-        // Wall/obstacle landing correction: snap back to clear midpoint
         next_x_fp = px_to_fp(mid_x);
         next_y_fp = px_to_fp(mid_y);
         final_tid = tile_mid;
@@ -159,16 +160,23 @@ module hero_physics (
         final_tid = T_BASE;
       end
     end else begin
-      if (ok_xy) begin
+      if (try_x == cur_x && try_y == cur_y) begin
+        next_x_fp = hero_in.x_fp;
+        next_y_fp = hero_in.y_fp;
+        final_tid = tile_xy;
+      end else if (ok_xy && ok_mid &&
+                   (try_x == cur_x || ok_xonly) &&
+                   (try_y == cur_y || ok_yonly)) begin
+        // Strict anti-corner-cut: diagonal step requires BOTH X-only and Y-only paths clear
         next_x_fp = cand_x_fp[15:0];
         next_y_fp = cand_y_fp[15:0];
         final_tid = tile_xy;
       end else begin
         hit_wall = 1'b1;
-        if (ok_xonly) begin
+        if (try_x != cur_x && ok_xonly) begin
           next_x_fp = cand_x_fp[15:0];
           final_tid = tile_xonly;
-        end else if (ok_yonly) begin
+        end else if (try_y != cur_y && ok_yonly) begin
           next_y_fp = cand_y_fp[15:0];
           final_tid = tile_yonly;
         end else begin

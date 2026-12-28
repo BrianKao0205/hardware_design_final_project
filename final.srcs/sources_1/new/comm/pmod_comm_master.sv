@@ -139,6 +139,7 @@ module pmod_comm_master #(
         p2_input.reload_req <= 1'b0;
         p2_input.sw_all_up  <= 1'b0;
         p2_input.cover_btn  <= 1'b0;
+        p2_input.god_mode   <= 1'b0;
       end
 
       if (uart_rx_valid) begin
@@ -162,6 +163,7 @@ module pmod_comm_master #(
             p2_input.reload_req <= rx_pkt_cand.reload_req;
             p2_input.sw_all_up  <= rx_pkt_cand.sw_all_up;
             p2_input.cover_btn  <= rx_pkt_cand.cover_btn;
+            p2_input.god_mode   <= rx_pkt_cand.god_mode;
             p2_link_ok          <= 1'b1;
             link_wdog           <= 24'd0;
           end

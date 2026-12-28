@@ -101,9 +101,9 @@ module tb_combat_e2e;
       $display("[FAIL] Arbiter Fragile+Shield: sh=%0d hp=%0d (exp 0, 2252)", u_new_sh, u_new_hp);
       errs++;
     end
-    // Nexus 2-tower (90% DR -> *13>>7 = 101) * no-minion (60% DR -> *51>>7 = 40) -> 1460 HP
-    if (u_snew_hp !== 14'd1460 || u_ks !== 1'b0) begin
-      $display("[FAIL] Arbiter Nexus 90%%+60%% DR: hp=%0d (exp 1460)", u_snew_hp);
+    // Nexus 2-tower (90% DR -> *13>>7 = 101) * no-minion (95% DR -> *6>>7 = 4) -> 1496 HP
+    if (u_snew_hp !== 14'd1496 || u_ks !== 1'b0) begin
+      $display("[FAIL] Arbiter Nexus 90%%+95%% DR: hp=%0d (exp 1496)", u_snew_hp);
       errs++;
     end
 
@@ -328,21 +328,44 @@ module tb_combat_e2e;
         errs++;
       end
 
-      // 2) Wang SW0-7 ammo consumption & reload back to 6
-      w_ammo0 = state_pkt.heroes[0].ammo;
+      // 2) Wang AA in empty air does NOT waste ammo; 1-clk SW0-7 reload pulse on tick_60hz still triggers reload!
+      u_eng.heroes[0].x_fp         = px_to_fp(12'd128);
+      u_eng.heroes[0].y_fp         = px_to_fp(12'd768);
+      u_eng.heroes[1].x_fp         = px_to_fp(12'd512);
+      u_eng.heroes[1].y_fp         = px_to_fp(12'd768);
+      u_eng.heroes[0].ammo         = WANG_MAG_SIZE;
+      u_eng.heroes[0].aa_cd        = 12'd0;
+      u_eng.heroes[0].reload_timer = 12'd0;
+      p1_in.mouse_m = 1'b1;
+      step_frames(1);
+      p1_in.mouse_m = 1'b0;
+      if (state_pkt.heroes[0].ammo !== WANG_MAG_SIZE) begin
+        $display("[FAIL] Wang empty-air AA wrongly consumed ammo (%0d -> %0d)", WANG_MAG_SIZE, state_pkt.heroes[0].ammo);
+        errs++;
+      end
+      // Now hit Tower 2 from 105 px away (verifies WANG_AA_RANGE_PX = 110) -> consumes 1 ammo!
+      u_eng.heroes[0].x_fp  = px_to_fp(TOWER_X[2]);
+      u_eng.heroes[0].y_fp  = px_to_fp(TOWER_Y[2] + 12'd105);
       u_eng.heroes[0].aa_cd = 12'd0;
+      w_ammo0 = state_pkt.heroes[0].ammo;
       p1_in.mouse_m = 1'b1;
       step_frames(1);
       p1_in.mouse_m = 1'b0;
       if (state_pkt.heroes[0].ammo !== (w_ammo0 - 3'd1)) begin
-        $display("[FAIL] Wang AA did not consume ammo (%0d -> %0d)", w_ammo0, state_pkt.heroes[0].ammo);
+        $display("[FAIL] Wang AA at 105px from Tower did not hit/consume ammo (%0d -> %0d)", w_ammo0, state_pkt.heroes[0].ammo);
         errs++;
       end
+      // Simulate Master 1-clock reload_req pulse coincident with tick_60hz -> p1_reload_pend_r catches it!
+      @(posedge clk);
+      tick_60hz        = 1'b1;
       p1_in.reload_req = 1'b1;
-      step_frames(1);
+      @(posedge clk);
+      tick_60hz        = 1'b0;
       p1_in.reload_req = 1'b0;
+      wait (state_pkt_ready == 1'b1);
+      @(posedge clk);
       if (!state_pkt.heroes[0].reloading) begin
-        $display("[FAIL] Wang SW0-7 reload did not start!");
+        $display("[FAIL] Wang 1-clk SW0-7 reload pulse on tick_60hz was missed!");
         errs++;
       end
       step_frames(72);
@@ -472,21 +495,277 @@ module tb_combat_e2e;
     end
 
     // ------------------------------------------------------------------------
-    // Test 5: 2P Nexus Destruction -> PHASE_WIN_1P
+    // Test 4e: Fixed Hero AA Damage vs Tower (150 w/ minion, 7 no-minion 95% DR)
+    //          Independent of hero level & Wang 3rd-hit proc + SW0-9 God Mode
     // ------------------------------------------------------------------------
-    u_eng.towers[2].alive = 1'b0;
-    u_eng.towers[3].alive = 1'b0;
-    u_eng.nexus[1].hp     = 14'd50;
+    begin
+      hp_t t_before;
+      logic found_god_pop;
+      // Clear any leftover minions
+      for (int m = 0; m < MAX_MINIONS; m++) u_eng.m_active_r[m] = 1'b0;
+
+      // 1) Wang Lv.1 vs Tower 2 (no_minion_dr=1 -> exact 7 dmg under 95% backdoor DR)
+      u_eng.heroes[0].level        = 4'd1;
+      u_eng.heroes[0].aa_hit_cnt   = 2'd0;
+      u_eng.heroes[0].ammo         = WANG_MAG_SIZE;
+      u_eng.heroes[0].reload_timer = 12'd0;
+      u_eng.heroes[0].x_fp         = px_to_fp(TOWER_X[2]);
+      u_eng.heroes[0].y_fp         = px_to_fp(TOWER_Y[2] + 12'd40);
+      u_eng.heroes[0].aa_cd        = 12'd0;
+      u_eng.heroes[1].x_fp         = px_to_fp(12'd192);
+      u_eng.heroes[1].y_fp         = px_to_fp(12'd300);
+      u_eng.towers[2].alive        = 1'b1;
+      u_eng.towers[2].hp           = TOWER_MAX_HP;
+      u_eng.towers[2].no_minion_dr = 1'b1;
+      t_before = TOWER_MAX_HP;
+      p1_in.mouse_m = 1'b1; step_frames(1); p1_in.mouse_m = 1'b0; step_frames(2);
+      if ((t_before - u_eng.towers[2].hp) !== 14'd7) begin
+        $display("[FAIL] Wang Lv.1 AA vs Tower (no_minion_dr=1, 95%% DR) dealt=%0d (exp 7)", t_before - u_eng.towers[2].hp);
+        errs++;
+      end
+
+      // 2) Wang Lv.15 + 3rd-hit proc vs Tower 2 (with 1P minion -> no_minion_dr=0 -> exact 150 dmg!)
+      tb_m_tmp        = '0;
+      tb_m_tmp.active = 1'b1;
+      tb_m_tmp.team   = TEAM_1P;
+      tb_m_tmp.lane   = LANE_LEFT;
+      tb_m_tmp.mtype  = MINION_MELEE;
+      tb_m_tmp.x_fp   = px_to_fp(TOWER_X[2]);
+      tb_m_tmp.y_fp   = px_to_fp(TOWER_Y[2] + 12'd30);
+      tb_m_tmp.hp     = 14'd800;
+      tb_m_tmp.max_hp = 14'd800;
+      tb_m_flat = tb_m_tmp;
+      u_eng.minions_ram[4] = tb_m_flat[$bits(minion_state_t)-2:0];
+      u_eng.m_active_r[4]  = 1'b1;
+      u_eng.heroes[0].level        = 4'd15;
+      u_eng.heroes[0].aa_hit_cnt   = 2'd2; // 3rd-hit proc!
+      u_eng.heroes[0].aa_cd        = 12'd0;
+      u_eng.heroes[0].ammo         = WANG_MAG_SIZE;
+      u_eng.towers[2].hp           = TOWER_MAX_HP;
+      t_before = TOWER_MAX_HP;
+      step_frames(1); // Update no_minion_dr <= 0
+      p1_in.mouse_m = 1'b1; step_frames(1); p1_in.mouse_m = 1'b0; step_frames(2);
+      if ((t_before - u_eng.towers[2].hp) !== 14'd150) begin
+        $display("[FAIL] Wang Lv.15 3rd-hit AA vs Tower (w/ minion) dealt=%0d (exp 150)", t_before - u_eng.towers[2].hp);
+        errs++;
+      end
+      u_eng.m_active_r[4] = 1'b0;
+
+      // 3) Yang Lv.15 AA vs Tower 0 (with 2P minion -> no_minion_dr=0 -> exact 150 dmg!)
+      tb_m_tmp        = '0;
+      tb_m_tmp.active = 1'b1;
+      tb_m_tmp.team   = TEAM_2P;
+      tb_m_tmp.lane   = LANE_LEFT;
+      tb_m_tmp.mtype  = MINION_MELEE;
+      tb_m_tmp.x_fp   = px_to_fp(TOWER_X[0]);
+      tb_m_tmp.y_fp   = px_to_fp(TOWER_Y[0] - 12'd30);
+      tb_m_tmp.hp     = 14'd800;
+      tb_m_tmp.max_hp = 14'd800;
+      tb_m_flat = tb_m_tmp;
+      u_eng.minions_ram[5] = tb_m_flat[$bits(minion_state_t)-2:0];
+      u_eng.m_active_r[5]  = 1'b1;
+      u_eng.heroes[1].level        = 4'd15;
+      u_eng.heroes[1].x_fp         = px_to_fp(TOWER_X[0]);
+      u_eng.heroes[1].y_fp         = px_to_fp(TOWER_Y[0] - 12'd90);
+      u_eng.heroes[1].aa_cd        = 12'd0;
+      u_eng.heroes[1].ammo         = YANG_MAG_SIZE;
+      u_eng.towers[0].alive        = 1'b1;
+      u_eng.towers[0].hp           = TOWER_MAX_HP;
+      t_before = TOWER_MAX_HP;
+      step_frames(1); // Update no_minion_dr <= 0
+      p2_in.mouse_m = 1'b1; step_frames(1); p2_in.mouse_m = 1'b0; step_frames(16);
+      if ((t_before - u_eng.towers[0].hp) !== 14'd150) begin
+        $display("[FAIL] Yang Lv.15 AA vs Tower (w/ minion) dealt=%0d (exp 150)", t_before - u_eng.towers[0].hp);
+        errs++;
+      end
+      u_eng.m_active_r[5] = 1'b0;
+
+      // 4) SW0-9 God Mode (1P): invincible + auto-ammo + 1-hit Tower (4000 HP, DR=1) + popup 4095
+      p1_in.god_mode               = 1'b1;
+      u_eng.heroes[0].level        = 4'd1;
+      u_eng.heroes[0].hp           = 14'd2600;
+      u_eng.heroes[0].ammo         = 3'd1;
+      u_eng.heroes[0].reload_timer = 12'd50;
+      u_eng.heroes[0].x_fp         = px_to_fp(12'd512);
+      u_eng.heroes[0].y_fp         = px_to_fp(12'd768);
+      u_eng.heroes[0].aa_cd        = 12'd0;
+      u_eng.heroes[1].x_fp         = px_to_fp(12'd412);
+      u_eng.heroes[1].y_fp         = px_to_fp(12'd768);
+      u_eng.heroes[1].lmb_cd       = 12'd0;
+      u_eng.heroes[1].ammo         = YANG_MAG_SIZE;
+      u_eng.heroes[1].reload_timer = 12'd0;
+      p2_in.cursor_x = 10'd180;
+      p2_in.cursor_y = 9'd240;
+      step_frames(1);
+      // God Mode must refill ammo & clear reload even while SW0-9 are UP
+      if (state_pkt.heroes[0].ammo !== WANG_MAG_SIZE || state_pkt.heroes[0].reloading || !state_pkt.heroes[0].god_mode) begin
+        $display("[FAIL] God Mode sustain failed: ammo=%0d rel=%0b god=%0b",
+                 state_pkt.heroes[0].ammo, state_pkt.heroes[0].reloading, state_pkt.heroes[0].god_mode);
+        errs++;
+      end
+      // Yang Lv.15 LMB sniper hits God Mode Wang -> Wang takes 0 dmg!
+      p2_in.mouse_l = 1'b1; step_frames(1); p2_in.mouse_l = 1'b0; step_frames(40);
+      if (u_eng.heroes[0].hp !== 14'd2600) begin
+        $display("[FAIL] God Mode Wang took damage from Yang Lv.15 LMB! hp=%0d (exp 2600)", u_eng.heroes[0].hp);
+        errs++;
+      end
+      // God Mode Wang 1-hits Lv.15 4800-HP Yang!
+      u_eng.heroes[1].hp    = 14'd4800;
+      u_eng.heroes[1].alive = 1'b1;
+      u_eng.heroes[0].x_fp  = px_to_fp(12'd462);
+      u_eng.heroes[0].aa_cd = 12'd0;
+      p1_in.mouse_m = 1'b1; step_frames(1); p1_in.mouse_m = 1'b0; step_frames(2);
+      if (u_eng.heroes[1].alive !== 1'b0) begin
+        $display("[FAIL] God Mode Wang did not 1-hit Lv.15 Yang! hp=%0d", u_eng.heroes[1].hp);
+        errs++;
+      end
+      // God Mode Wang 1-hits full 4000-HP Tower 2 even with no_minion_dr=1, popup sentinel = 4095!
+      u_eng.towers[2].alive        = 1'b1;
+      u_eng.towers[2].hp           = TOWER_MAX_HP;
+      u_eng.towers[2].no_minion_dr = 1'b1;
+      u_eng.heroes[0].x_fp         = px_to_fp(TOWER_X[2]);
+      u_eng.heroes[0].y_fp         = px_to_fp(TOWER_Y[2] + 12'd40);
+      u_eng.heroes[0].aa_cd        = 12'd0;
+      p1_in.mouse_m = 1'b1; step_frames(1); p1_in.mouse_m = 1'b0; step_frames(2);
+      found_god_pop = 1'b0;
+      for (int k = 0; k < MAX_DMG_POPUPS; k++)
+        if (state_pkt.dmg_popups[k].active && state_pkt.dmg_popups[k].dmg == 12'd4095) found_god_pop = 1'b1;
+      if (u_eng.towers[2].alive !== 1'b0 || !found_god_pop) begin
+        $display("[FAIL] God Mode 1-hit Tower failed: alive=%0b hp=%0d pop4095=%0b",
+                 u_eng.towers[2].alive, u_eng.towers[2].hp, found_god_pop);
+        errs++;
+      end
+      p1_in.god_mode = 1'b0;
+    end
+
+    // ------------------------------------------------------------------------
+    // Test 4f: Strict Anti-Corner-Cut Wall Collision & No-Wall-Pass Blink/Backhop
+    // ------------------------------------------------------------------------
+    begin
+      px_t y_pre_x;
+      for (int m = 0; m < MAX_MINIONS; m++) u_eng.m_active_r[m] = 1'b0;
+
+      // 1) Wang diagonal walk NE & SE into left curved mid-lane stone wall (rows 88..94, cols 40..45)
+      u_eng.heroes[0].alive        = 1'b1;
+      u_eng.heroes[0].stun_timer   = 12'd0;
+      u_eng.heroes[0].x_fp         = px_to_fp(12'd312);
+      u_eng.heroes[0].y_fp         = px_to_fp(12'd728); // row 91, wall at col 42..43 (x=336..351)
+      u_eng.heroes[1].alive        = 1'b0;
+      p1_in.move_dx = 2'sd1;
+      p1_in.move_dy = -2'sd1; // NE into curved wall
+      step_frames(25);
+      if (state_pkt.heroes[0].x >= 12'd340) begin
+        $display("[FAIL] Wang clipped NE through curved wall! x=%0d y=%0d",
+                 state_pkt.heroes[0].x, state_pkt.heroes[0].y);
+        errs++;
+      end
+
+      u_eng.heroes[0].x_fp = px_to_fp(12'd312);
+      u_eng.heroes[0].y_fp = px_to_fp(12'd728);
+      p1_in.move_dx = 2'sd1;
+      p1_in.move_dy = 2'sd1; // SE into curved wall
+      step_frames(25);
+      p1_in.move_dx = 2'sd0;
+      p1_in.move_dy = 2'sd0;
+      if (state_pkt.heroes[0].x >= 12'd352 && state_pkt.heroes[0].y >= 12'd704 && state_pkt.heroes[0].y <= 12'd760) begin
+        $display("[FAIL] Wang clipped SE through curved wall! x=%0d y=%0d",
+                 state_pkt.heroes[0].x, state_pkt.heroes[0].y);
+        errs++;
+      end
+
+      // 2) Wang LMB Dash diagonally SE into curved stone wall -> must NOT pass through wall
+      u_eng.heroes[0].x_fp         = px_to_fp(12'd312);
+      u_eng.heroes[0].y_fp         = px_to_fp(12'd728);
+      u_eng.heroes[0].lmb_cd       = 12'd0;
+      u_eng.heroes[0].ammo         = WANG_MAG_SIZE;
+      u_eng.heroes[0].reload_timer = 12'd0;
+      p1_in.cursor_x = 10'd420;
+      p1_in.cursor_y = 9'd340;
+      step_frames(1);
+      p1_in.mouse_l = 1'b1; step_frames(1); p1_in.mouse_l = 1'b0;
+      step_frames(18);
+      if (state_pkt.heroes[0].x >= 12'd352) begin
+        $display("[FAIL] Wang LMB Dash passed through curved wall! x=%0d y=%0d",
+                 state_pkt.heroes[0].x, state_pkt.heroes[0].y);
+        errs++;
+      end
+
+      // 3) Yang Blink (160 px) East against left curved wall -> must stop BEFORE wall (x < 336)
+      u_eng.heroes[0].x_fp         = px_to_fp(12'd128);
+      u_eng.heroes[0].y_fp         = px_to_fp(12'd768);
+      u_eng.heroes[1].alive        = 1'b1;
+      u_eng.heroes[1].level        = 4'd4;
+      u_eng.heroes[1].hp           = 14'd2600;
+      u_eng.heroes[1].stun_timer   = 12'd0;
+      u_eng.heroes[1].mmb_cd       = 12'd0;
+      u_eng.heroes[1].rmb_cd       = 12'd0;
+      u_eng.heroes[1].ammo         = YANG_MAG_SIZE;
+      u_eng.heroes[1].reload_timer = 12'd0;
+      u_eng.heroes[1].x_fp         = px_to_fp(12'd304);
+      u_eng.heroes[1].y_fp         = px_to_fp(12'd728);
+      p2_in.move_dx = -2'sd1; // World East on 2P flipped view
+      p2_in.move_dy = 2'sd0;
+      step_frames(2);
+      p2_in.move_dx = 2'sd0;
+      p2_in.trigger_aa = 1'b1; step_frames(1); p2_in.trigger_aa = 1'b0; step_frames(2);
+      if (state_pkt.heroes[1].x >= 12'd336) begin
+        $display("[FAIL] Yang Blink passed through curved stone wall! x=%0d y=%0d",
+                 state_pkt.heroes[1].x, state_pkt.heroes[1].y);
+        errs++;
+      end
+
+      // 4) Yang RMB Backhop (140 px) East against left curved wall -> must stop BEFORE wall (x < 336)
+      u_eng.heroes[1].x_fp   = px_to_fp(12'd304);
+      u_eng.heroes[1].y_fp   = px_to_fp(12'd728);
+      u_eng.heroes[1].rmb_cd = 12'd0;
+      // Aim West (-X = RIGHT on 2P flipped view -> cursor 460, 240) so backhop goes East (+X) into wall
+      p2_in.cursor_x = 10'd460;
+      p2_in.cursor_y = 9'd240;
+      step_frames(1);
+      p2_in.mouse_r = 1'b1; step_frames(1); p2_in.mouse_r = 1'b0; step_frames(2);
+      if (state_pkt.heroes[1].x >= 12'd336) begin
+        $display("[FAIL] Yang RMB Backhop passed through curved stone wall! x=%0d y=%0d",
+                 state_pkt.heroes[1].x, state_pkt.heroes[1].y);
+        errs++;
+      end
+
+      // 5) Yang Blink East in open mid corridor (420 -> ~580) still travels cleanly!
+      u_eng.heroes[1].x_fp   = px_to_fp(12'd420);
+      u_eng.heroes[1].y_fp   = px_to_fp(12'd768);
+      u_eng.heroes[1].mmb_cd = 12'd0;
+      y_pre_x = 12'd420;
+      p2_in.move_dx = -2'sd1; // World East
+      step_frames(2);
+      p2_in.move_dx = 2'sd0;
+      p2_in.trigger_aa = 1'b1; step_frames(1); p2_in.trigger_aa = 1'b0; step_frames(2);
+      if (state_pkt.heroes[1].x < y_pre_x + 12'd140) begin
+        $display("[FAIL] Yang open-lane Blink too short: %0d -> %0d", y_pre_x, state_pkt.heroes[1].x);
+        errs++;
+      end
+    end
+
+    // ------------------------------------------------------------------------
+    // Test 5: 2P Nexus Destruction via God Mode (even with 2 towers alive!) -> PHASE_WIN_1P
+    // ------------------------------------------------------------------------
+    u_eng.towers[2].alive        = 1'b1;
+    u_eng.towers[3].alive        = 1'b1;
+    u_eng.nexus[1].alive         = 1'b1;
+    u_eng.nexus[1].hp            = NEXUS_MAX_HP;
+    u_eng.nexus[1].alive_towers  = 2'd2;
+    u_eng.nexus[1].no_minion_dr  = 1'b1;
     u_eng.heroes[1].x_fp  = px_to_fp(12'd192); // Move Yang away so Wang hits Nexus
     u_eng.heroes[1].y_fp  = px_to_fp(12'd768);
     u_eng.heroes[0].x_fp  = px_to_fp(NEXUS_2P_X);
     u_eng.heroes[0].y_fp  = px_to_fp(NEXUS_2P_Y + 12'd40);
     u_eng.heroes[0].aa_cd = 12'd0;
+    p1_in.god_mode        = 1'b1;
+    step_frames(1);
 
     p1_in.mouse_m = 1'b1;
     step_frames(1);
     p1_in.mouse_m = 1'b0;
     step_frames(2);
+    p1_in.god_mode = 1'b0;
 
     if (state_pkt.phase !== PHASE_WIN_1P) begin
       $display("[FAIL] Nexus destruction did not trigger PHASE_WIN_1P (phase=%0d hp=%0d)",

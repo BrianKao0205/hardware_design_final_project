@@ -106,10 +106,15 @@ module hero_fsm_wang (
     in_nex2_aa   = in_mask_r[9];
   end
 
-  logic        aa_is_3rd_w;
+  logic        aa_is_3rd_w, aa_has_target_w;
   dmg_t        aa_tot_w;
-  assign aa_is_3rd_w = (wang.aa_hit_cnt == 2'd2);
-  assign aa_tot_w    = wang_stats.aa_dmg + (aa_is_3rd_w ? wang_stats.wang_pct4_hp : 12'd0);
+  assign aa_is_3rd_w     = (wang.aa_hit_cnt == 2'd2);
+  assign aa_tot_w        = wang_stats.aa_dmg + (aa_is_3rd_w ? wang_stats.wang_pct4_hp : 12'd0);
+  assign aa_has_target_w = (yang.alive && in_yang_aa) || enemy_minion_in_aa ||
+                           (boss.alive && in_boss_aa) ||
+                           (vanguard.active && vanguard.team == TEAM_2P && in_vang_aa) ||
+                           (towers[2].alive && in_t2_aa) || (towers[3].alive && in_t3_aa) ||
+                           (nexus_2p.alive && in_nex2_aa);
 
   assign dash_active = dash_busy_r;
   assign dash_dir32  = dash_dir_r;
@@ -187,7 +192,7 @@ module hero_fsm_wang (
         end else begin
           if (wang.stun_timer > 12'd0 || wang.lmb_cd > 12'd0 || wang.reload_timer > 12'd0 || wang.ammo == 3'd0)
             lmb_armed_r <= 1'b0;
-          else if (!dash_busy_r && ml_rise)
+          else if (!dash_busy_r && p1_in.mouse_l)
             lmb_armed_r <= 1'b1;
 
           // SW0-SW7 Queueing Theory Reload (allowed anytime ammo < 6 and not mid-dash)
@@ -327,15 +332,18 @@ module hero_fsm_wang (
               skill_anim_valid    <= 1'b1;
             end else if (p1_in.mouse_m && wang.aa_cd == 12'd0 &&
                          wang.reload_timer == 12'd0 && wang.ammo > 3'd0) begin
-              // Middle Mouse AA: 90 px auto-aim melee, 3rd hit adds 6% max HP & -1.0s LMB CD
+              // Middle Mouse AA: 110 px auto-aim melee, 3rd hit adds 6% max HP & -1.0s LMB CD
               // Priority: Hero > Minion > dyy (Boss > Vanguard) > Tower > Nexus
-              consume_ammo_pulse  <= 1'b1;
+              // Only consume ammo & advance 3rd-hit counter when a target is actually in range!
+              consume_ammo_pulse  <= aa_has_target_w;
               set_aa_cd           <= 1'b1;
-              reveal_pulse        <= 1'b1;
+              reveal_pulse        <= aa_has_target_w;
               skill_anim_override <= ANIM_AA;
               skill_anim_valid    <= 1'b1;
-              next_aa_hit_cnt     <= aa_is_3rd_w ? 2'd0 : (wang.aa_hit_cnt + 2'd1);
-              if (aa_is_3rd_w) lmb_cd_reduce_pulse <= 1'b1;
+              if (aa_has_target_w) begin
+                next_aa_hit_cnt <= aa_is_3rd_w ? 2'd0 : (wang.aa_hit_cnt + 2'd1);
+                if (aa_is_3rd_w) lmb_cd_reduce_pulse <= 1'b1;
+              end
 
               if (yang.alive && in_yang_aa) begin
                 evt_out.valid    <= 1'b1;

@@ -138,12 +138,12 @@ module hero_fsm_yang (
           // Arm hold-to-aim skills on rising edge when ready; clear on CD/reload/empty ammo
           if (yang.lmb_cd > 12'd0 || yang.reload_timer > 12'd0 || yang.ammo == 3'd0 || charging_r)
             lmb_armed_r <= 1'b0;
-          else if (ml_rise)
+          else if (p2_in.mouse_l)
             lmb_armed_r <= 1'b1;
 
           if (!yang_stats.rmb_unlocked || yang.rmb_cd > 12'd0 || charging_r)
             rmb_armed_r <= 1'b0;
-          else if (mr_rise)
+          else if (p2_in.mouse_r)
             rmb_armed_r <= 1'b1;
 
           // ------------------------------------------------------------------

@@ -13,7 +13,7 @@
 
 module top_slave (
   input  logic        clk,          // 100 MHz Basys 3 clock (W5)
-  input  logic [15:0] sw,           // SW0-7=Reload, SW14=Reset, SW15=Button fallback
+  input  logic [15:0] sw,           // SW0-7=Reload, SW0-9 all UP=God Mode, SW12=Mute, SW14=Reset, SW15=Btn fallback
   input  logic        btnU,
   input  logic        btnD,
   input  logic        btnL,
@@ -98,6 +98,7 @@ module top_slave (
     .ps2_clk          (ps2_clk),
     .ps2_data         (ps2_data),
     .sw_reload        (sw[7:0]),
+    .sw_god_hi        (sw[9:8]),
     .p_in             (p2_in)
   );
 
@@ -169,7 +170,7 @@ module top_slave (
   board_ui #(.IS_SLAVE_2P(1'b1)) u_ui_2p (
     .clk              (clk),
     .rst_n            (rst_n),
-    .hero_hp          (p2_hp),
+    .hero_hp          (display_state.heroes[1].god_mode ? 14'd9999 : p2_hp),
     .ammo_cnt         (p2_ammo),
     .skill_ready_mask (p2_skill_mask),
     .reloading        (p2_reloading),

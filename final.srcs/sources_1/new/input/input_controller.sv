@@ -28,6 +28,7 @@ module input_controller #(
   inout  wire                     ps2_clk,
   inout  wire                     ps2_data,
   input  logic [7:0]              sw_reload,
+  input  logic [1:0]              sw_god_hi = 2'b00,
   output game_pkg::player_input_t p_in
 );
   import game_pkg::*;
@@ -39,14 +40,19 @@ module input_controller #(
   logic              mouse_l, mouse_r, mouse_m;
   logic              reload_req, sw_all_up;
   logic              btn_c_s1, btn_c_s2;
+  logic              god_s1, god_s2;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       btn_c_s1 <= 1'b0;
       btn_c_s2 <= 1'b0;
+      god_s1   <= 1'b0;
+      god_s2   <= 1'b0;
     end else begin
       btn_c_s1 <= btn_c;
       btn_c_s2 <= btn_c_s1;
+      god_s1   <= (&sw_reload) && (&sw_god_hi);
+      god_s2   <= god_s1;
     end
   end
 
@@ -110,6 +116,7 @@ module input_controller #(
     p_in.reload_req = reload_req;
     p_in.sw_all_up  = sw_all_up;
     p_in.cover_btn  = btn_c_s2;
+    p_in.god_mode   = god_s2;
   end
 
 endmodule : input_controller

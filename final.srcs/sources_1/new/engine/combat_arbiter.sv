@@ -70,7 +70,7 @@ module combat_arbiter (
     nex_mul = (nexus_alive_towers >= 2'd2) ? 7'd13 : 7'd77;
     sdmg_p1 = {7'd0, struct_raw_dmg} * {12'd0, nex_mul};
     sdmg_s1 = (is_nexus && nexus_alive_towers != 2'd0) ? sdmg_p1[18:7] : struct_raw_dmg;
-    sdmg_p2 = {7'd0, sdmg_s1} * 19'd51;
+    sdmg_p2 = {7'd0, sdmg_s1} * 19'd6;  // 95.3% backdoor DR (6/128) when no enemy minions under tower
     sdmg_s2 = no_minion_dr ? sdmg_p2[18:7] : sdmg_s1;
 
     if (struct_raw_dmg > 12'd0 && sdmg_s2 == 12'd0) seff_dmg = 12'd1;
