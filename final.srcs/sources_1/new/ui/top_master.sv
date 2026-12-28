@@ -107,8 +107,8 @@ module top_master (
     .frame_tick   (frame_tick_60hz)
   );
 
-  // 2. 1P Local Input Controller (JSTK2 + PS/2 Mouse, stays synced across MMB restart!)
-  input_controller #(.ENABLE_SW_RELOAD(1'b0)) u_input_1p (
+  // 2. 1P Local Input Controller (JSTK2 + PS/2 Mouse + SW0-7 Queueing Reload, stays synced across MMB restart!)
+  input_controller #(.ENABLE_SW_RELOAD(1'b1)) u_input_1p (
     .clk              (clk),
     .rst_n            (sw_rst_n),
     .tick_60hz        (frame_tick_60hz),
@@ -124,7 +124,7 @@ module top_master (
     .btn_c            (btnC),
     .ps2_clk          (ps2_clk),
     .ps2_data         (ps2_data),
-    .sw_reload        (8'h00),
+    .sw_reload        (sw[7:0]),
     .p_in             (p1_in)
   );
 
@@ -185,10 +185,10 @@ module top_master (
     .clk              (clk),
     .rst_n            (rst_n),
     .hero_hp          (state_pkt.heroes[0].hp),
-    .ammo_cnt         (3'd0),
+    .ammo_cnt         (state_pkt.heroes[0].ammo),
     .skill_ready_mask (state_pkt.heroes[0].skill_ready_mask),
-    .reloading        (1'b0),
-    .sw_all_up        (1'b0),
+    .reloading        (state_pkt.heroes[0].reloading),
+    .sw_all_up        (p1_in.sw_all_up),
     .blinded          (state_pkt.heroes[0].blinded),
     .boss_alive       (state_pkt.boss.alive),
     .link_ok          (p2_link_ok),

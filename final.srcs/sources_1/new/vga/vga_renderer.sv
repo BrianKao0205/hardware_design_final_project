@@ -1315,7 +1315,8 @@ module vga_renderer #(
     end
 
     // Yang LMB "森圖爾特的死亡綻放" 320px Sniper Corridor / Hold-LMB Preview Sightline / MMB+RMB Warp Ribbon inputs
-    aim_l_ready_c    = (VIEWER_IDX == 1'b0) ? state.heroes[0].skill_ready_mask[0]
+    aim_l_ready_c    = (VIEWER_IDX == 1'b0) ? (state.heroes[0].skill_ready_mask[0] && !state.heroes[0].reloading &&
+                                               state.heroes[0].ammo > 3'd0)
                                             : (state.heroes[1].skill_ready_mask[0] && !state.heroes[1].reloading &&
                                                state.heroes[1].ammo > 3'd0 && state.heroes[1].anim_state != ANIM_LMB_CHARGE);
     aim_r_ready_c    = state.heroes[VIEWER_IDX].skill_ready_mask[1];
@@ -2107,7 +2108,44 @@ module vga_renderer #(
     end
 
     // ------------------------------------------------------------------------
-    // Priority 2: 2 Heroes (64x64 8b BRAM + Exact HP/MaxHP Bar + Level Badge)
+    // Priority 2: 16 Minions (drawn ABOVE Heroes so hero edges never occlude minions)
+    // ------------------------------------------------------------------------
+    for (int m = 0; m < MAX_MINIONS; m++) begin
+      mx_v = to_vx(state.minions[m].x);
+      my_v = to_vy(state.minions[m].y);
+      if (state.minions[m].active && ((state.minions[m].team == VIEWER_TEAM) || ent_vis_r[m])) begin
+        if (!hpbar_hit_c &&
+            wx_s1 + 12'd16 >= mx_v && wx_s1 < mx_v + 12'd16 &&
+            wy_s1 + 12'd20 >= my_v && wy_s1 + 12'd17 < my_v) begin
+          mbx_c       = wx_s1 + 12'd16 - mx_v; // 0..31
+          hpbar_hit_c = 1'b1;
+          hpbar_rgb_c = state.minions[m].knocked_up ? 12'hFF3 :
+                        (state.minions[m].hp > 12'd0 && mbx_c[4:1] <= state.minions[m].hp_ratio_q4) ?
+                        ((state.minions[m].team == VIEWER_TEAM) ? 12'h3DF : 12'hF43) : 12'h222;
+        end
+        if (!spr_hit_c &&
+            wx_s1 + 12'd16 >= mx_v && wx_s1 < mx_v + 12'd16 &&
+            wy_s1 + 12'd16 >= my_v && wy_s1 < my_v + 12'd16) begin
+          mr_x_c = wx_s1 + 12'd16 - mx_v;
+          mr_y_c = wy_s1 + 12'd16 - my_v;
+          vdir_c = VIEW_FLIP ? (state.minions[m].facing_dir ^ 3'd4) : state.minions[m].facing_dir;
+          spr_hit_c  = 1'b1;
+          spr_mode_c = 2'd1; // 12-bit direct RGB444 minion BRAM
+          spr_slot_c = {2'd0,
+                        (state.minions[m].team == TEAM_2P),
+                        (state.minions[m].mtype == MINION_MELEE)  ? {1'b0, state.frame_seq[3]} :
+                        (state.minions[m].mtype == MINION_RANGED) ? 2'd2 : 2'd3};
+          spr_pal_c  = 3'd0;
+          spr_tint_c = 2'd0;
+          spr_px_x_c = {1'b0, (vdir_c == DIR_W || vdir_c == DIR_NW || vdir_c == DIR_SW) ? (5'd31 - mr_x_c) : mr_x_c};
+          spr_px_y_c = {1'b0, mr_y_c};
+          spr_team_c = state.minions[m].team;
+        end
+      end
+    end
+
+    // ------------------------------------------------------------------------
+    // Priority 3: 2 Heroes (64x64 8b BRAM + Exact HP/MaxHP Bar + Level Badge)
     // ------------------------------------------------------------------------
     for (int h = 0; h < NUM_HEROES; h++) begin
       hx_v = to_vx(state.heroes[h].x);
@@ -2179,43 +2217,6 @@ module vga_renderer #(
             spr_px_y_c    = hy_c;
             spr_team_c    = (h == 0) ? TEAM_1P : TEAM_2P;
           end
-        end
-      end
-    end
-
-    // ------------------------------------------------------------------------
-    // Priority 3: 16 Minions (32x32 12-bit Direct RGB444 BRAM + HP Bar)
-    // ------------------------------------------------------------------------
-    for (int m = 0; m < MAX_MINIONS; m++) begin
-      mx_v = to_vx(state.minions[m].x);
-      my_v = to_vy(state.minions[m].y);
-      if (state.minions[m].active && ((state.minions[m].team == VIEWER_TEAM) || ent_vis_r[m])) begin
-        if (!hpbar_hit_c &&
-            wx_s1 + 12'd16 >= mx_v && wx_s1 < mx_v + 12'd16 &&
-            wy_s1 + 12'd20 >= my_v && wy_s1 + 12'd17 < my_v) begin
-          mbx_c       = wx_s1 + 12'd16 - mx_v; // 0..31
-          hpbar_hit_c = 1'b1;
-          hpbar_rgb_c = state.minions[m].knocked_up ? 12'hFF3 :
-                        (state.minions[m].hp > 12'd0 && mbx_c[4:1] <= state.minions[m].hp_ratio_q4) ?
-                        ((state.minions[m].team == VIEWER_TEAM) ? 12'h3DF : 12'hF43) : 12'h222;
-        end
-        if (!spr_hit_c &&
-            wx_s1 + 12'd16 >= mx_v && wx_s1 < mx_v + 12'd16 &&
-            wy_s1 + 12'd16 >= my_v && wy_s1 < my_v + 12'd16) begin
-          mr_x_c = wx_s1 + 12'd16 - mx_v;
-          mr_y_c = wy_s1 + 12'd16 - my_v;
-          vdir_c = VIEW_FLIP ? (state.minions[m].facing_dir ^ 3'd4) : state.minions[m].facing_dir;
-          spr_hit_c  = 1'b1;
-          spr_mode_c = 2'd1; // 12-bit direct RGB444 minion BRAM
-          spr_slot_c = {2'd0,
-                        (state.minions[m].team == TEAM_2P),
-                        (state.minions[m].mtype == MINION_MELEE)  ? {1'b0, state.frame_seq[3]} :
-                        (state.minions[m].mtype == MINION_RANGED) ? 2'd2 : 2'd3};
-          spr_pal_c  = 3'd0;
-          spr_tint_c = 2'd0;
-          spr_px_x_c = {1'b0, (vdir_c == DIR_W || vdir_c == DIR_NW || vdir_c == DIR_SW) ? (5'd31 - mr_x_c) : mr_x_c};
-          spr_px_y_c = {1'b0, mr_y_c};
-          spr_team_c = state.minions[m].team;
         end
       end
     end
@@ -2603,11 +2604,11 @@ module vga_renderer #(
           hud_rgb_c = state.heroes[VIEWER_IDX].skill_ready_mask[1] ? 12'h2DF : 12'h444;
         else if (hc_s1 >= 10'd360 && hc_s1 < 10'd384)
           hud_rgb_c = state.heroes[VIEWER_IDX].skill_ready_mask[2] ? 12'hFD2 : 12'h444;
-        else if (VIEWER_IDX == 1'b1 && hc_s1 >= 10'd404 && hc_s1 < 10'd452) begin
+        else if (hc_s1 >= 10'd404 && hc_s1 < 10'd452) begin
           rel_x_c = hc_s1 - 10'd404; // 6 pips * 8 px (zero divider!)
           pip_c   = rel_x_c[5:3];
           if (rel_x_c[2:0] < 3'd6)
-            hud_rgb_c = (pip_c < state.heroes[1].ammo) ? 12'hFD2 : (state.heroes[1].reloading ? 12'hF42 : 12'h333);
+            hud_rgb_c = (pip_c < state.heroes[VIEWER_IDX].ammo) ? 12'hFD2 : (state.heroes[VIEWER_IDX].reloading ? 12'hF42 : 12'h333);
         end else if (hc_s1 >= 10'd476 && hc_s1 < 10'd508 && vc_s1 >= 10'd459 && vc_s1 < 10'd469) begin
           // Bottom HUD Hero Level Number ("LV15" -> 4 chars * 8 px = 32 px!)
           lv_val_c      = (state.heroes[VIEWER_IDX].level == 4'd0) ? 4'd1 : state.heroes[VIEWER_IDX].level;

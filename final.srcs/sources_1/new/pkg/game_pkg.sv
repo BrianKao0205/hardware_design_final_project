@@ -300,7 +300,7 @@ package game_pkg;
   // --- 01 Nexus & Victory (with Defense Turret stronger than Towers) ---
   localparam hp_t     NEXUS_MAX_HP            = 14'd1500;
   localparam px_t     FOUNTAIN_RADIUS_PX      = 12'd90;
-  localparam int      FOUNTAIN_HEAL_PCT       = 15;
+  localparam int      FOUNTAIN_HEAL_PCT       = 10;
   localparam int      NEXUS_DR_2TOWER_PCT     = 90;
   localparam int      NEXUS_DR_1TOWER_PCT     = 40;
   localparam int      NEXUS_DR_0TOWER_PCT     = 0;
@@ -312,7 +312,7 @@ package game_pkg;
   localparam dmg_t    NEXUS_HERO_BONUS_DMG    = 12'd100;  // +100 over Tower (500/660/820/980)
 
   // --- 02 Towers: 高為元 (5-tile radius circle = 80 px) ---
-  localparam hp_t     TOWER_MAX_HP            = 14'd4500;
+  localparam hp_t     TOWER_MAX_HP            = 14'd3000;
   localparam px_t     TOWER_RANGE_PX          = 12'd80;   // 5 tiles * 16 px = 80 px circle
   localparam tick12_t TOWER_ATK_CD_TICKS      = 12'd60;   // 1.0s
   localparam fp_px_t  TOWER_PROJ_SPD_FP       = 16'd160;  // 10.0 px/f
@@ -355,8 +355,10 @@ package game_pkg;
   localparam fp_px_t  WANG_SPD_FP             = 16'd51;   // ~3.2 px/f
   localparam tick12_t WANG_OOC_TICKS          = 12'd300;  // 5.0s
   localparam tick12_t WANG_AA_CD_TICKS        = 12'd45;   // 0.75s
-  localparam px_t     WANG_AA_RANGE_PX        = 12'd55;
+  localparam px_t     WANG_AA_RANGE_PX        = 12'd90;
   localparam tick12_t WANG_AA3_CD_REDUCE      = 12'd60;   // -1.0s LMB CD
+  localparam logic [2:0] WANG_MAG_SIZE        = 3'd6;     // 6 charges on LED0-5 (SW0-7 reload)
+  localparam tick12_t WANG_RELOAD_TICKS       = 12'd72;   // 1.2s
 
   localparam px_t     WANG_LMB_DIST_PX        = 12'd140;  // Exact match to AIM_RING_RADIUS_PX!
   localparam fp_px_t  WANG_LMB_SPD_FP         = 16'd160;  // 10.0 px/f
@@ -444,7 +446,7 @@ package game_pkg;
   localparam int      BOSS_SLAM_SLOW_PCT      = 30;
   localparam tick12_t BOSS_SLAM_SLOW_TICKS    = 12'd30;   // 0.5s
   localparam exp_t    BOSS_KILL_EXP           = 12'd350;
-  localparam int      BOSS_KILL_HEAL_PCT      = 25;
+  localparam int      BOSS_KILL_HEAL_PCT      = 15;
 
   localparam fp_px_t  VANGUARD_SPD_FP         = 16'd29;   // ~1.8 px/f
   localparam tick12_t VANGUARD_ATK_CD_TICKS   = 12'd96;   // 1.6s
@@ -459,7 +461,7 @@ package game_pkg;
   // --- 07 Terrain & Medpacks ---
   localparam tick14_t MEDPACK_RESPAWN_TICKS   = 14'd2700; // 45s
   localparam px_t     MEDPACK_PICKUP_PX       = 12'd24;
-  localparam int      MEDPACK_HEAL_PCT        = 18;
+  localparam int      MEDPACK_HEAL_PCT        = 12;
   localparam int      MEDPACK_HASTE_PCT       = 15;
   localparam tick12_t MEDPACK_HASTE_TICKS     = 12'd120;  // 2.0s
 
@@ -622,6 +624,7 @@ package game_pkg;
     logic              mouse_m;
     logic              reload_req;
     logic              sw_all_up;
+    logic              cover_btn;
   } player_input_t;
 
   // Standardized Combat Event passed from Skill/Pool/Unit controllers to Combat Arbiter
@@ -827,7 +830,8 @@ package game_pkg;
     logic              mouse_m;
     logic              reload_req;
     logic              sw_all_up;
-    logic        [6:0] rsvd;
+    logic              cover_btn;
+    logic        [5:0] rsvd;
     logic        [7:0] checksum;
   } input_pkt_t;
 

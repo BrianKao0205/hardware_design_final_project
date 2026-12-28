@@ -199,13 +199,11 @@ module hero_physics (
     else
       next_bush_id = calc_bush_id(final_tid, next_x_fp[13:8], next_y_fp[14:8]);
 
-    // Fountain heal check: either standing on T_SPRING or within 90 px of own Nexus
+    // Fountain heal check: only when standing on own-side spring tiles (not in front of Nexus!)
     if (hero_in.hero_id == HERO_WANG)
-      in_own_fountain = (approx_dist(fp_to_px(next_x_fp), fp_to_px(next_y_fp), NEXUS_1P_X, NEXUS_1P_Y) <= FOUNTAIN_RADIUS_PX) ||
-                        (TILE_HEAL_MASK[final_tid] && fp_to_px(next_y_fp) > 12'd768);
+      in_own_fountain = TILE_HEAL_MASK[final_tid] && (fp_to_px(next_y_fp) > 12'd768);
     else
-      in_own_fountain = (approx_dist(fp_to_px(next_x_fp), fp_to_px(next_y_fp), NEXUS_2P_X, NEXUS_2P_Y) <= FOUNTAIN_RADIUS_PX) ||
-                        (TILE_HEAL_MASK[final_tid] && fp_to_px(next_y_fp) < 12'd768);
+      in_own_fountain = TILE_HEAL_MASK[final_tid] && (fp_to_px(next_y_fp) < 12'd768);
   end
 
 endmodule : hero_physics

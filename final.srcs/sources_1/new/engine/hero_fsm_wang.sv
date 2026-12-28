@@ -28,6 +28,7 @@ module hero_fsm_wang (
   input  game_pkg::vanguard_state_t vanguard,
   input  game_pkg::tower_state_t    towers [game_pkg::NUM_TOWERS],
   input  game_pkg::nexus_state_t    nexus_2p,
+  input  logic                      enemy_minion_in_aa,
   output logic                      dash_active,
   output logic [4:0]                dash_dir32,
   output logic                      dash_start_pulse,
@@ -35,6 +36,8 @@ module hero_fsm_wang (
   output logic                      rmb_burn_tick_pulse,
   output logic                      mmb_emp_pulse,
   output logic                      lmb_cd_reduce_pulse,
+  output logic                      consume_ammo_pulse,
+  output logic                      start_reload_pulse,
   output logic                      set_aa_cd,
   output logic                      set_lmb_cd,
   output logic                      set_rmb_cd,
@@ -55,7 +58,7 @@ module hero_fsm_wang (
   logic        dash_hit_boss_r;
   logic        dash_hit_vang_r;
   logic [4:0]  burn_subcnt_r; // 0..29 (0.5s period)
-  logic        ml_prev_r, mr_prev_r, mm_prev_r;
+  logic        ml_prev_r, mr_prev_r, trig_prev_r;
   logic        lmb_armed_r;
 
   px_t         wx, wy, yx, yy, bx, by, vx, vy;
@@ -122,13 +125,15 @@ module hero_fsm_wang (
       burn_subcnt_r       <= 5'd0;
       ml_prev_r           <= 1'b0;
       mr_prev_r           <= 1'b0;
-      mm_prev_r           <= 1'b0;
+      trig_prev_r         <= 1'b0;
       lmb_armed_r         <= 1'b0;
       dash_start_pulse    <= 1'b0;
       rmb_shield_pulse    <= 1'b0;
       rmb_burn_tick_pulse <= 1'b0;
       mmb_emp_pulse       <= 1'b0;
       lmb_cd_reduce_pulse <= 1'b0;
+      consume_ammo_pulse  <= 1'b0;
+      start_reload_pulse  <= 1'b0;
       set_aa_cd           <= 1'b0;
       set_lmb_cd          <= 1'b0;
       set_rmb_cd          <= 1'b0;
@@ -147,6 +152,8 @@ module hero_fsm_wang (
       rmb_burn_tick_pulse <= 1'b0;
       mmb_emp_pulse       <= 1'b0;
       lmb_cd_reduce_pulse <= 1'b0;
+      consume_ammo_pulse  <= 1'b0;
+      start_reload_pulse  <= 1'b0;
       set_aa_cd           <= 1'b0;
       set_lmb_cd          <= 1'b0;
       set_rmb_cd          <= 1'b0;
@@ -161,14 +168,14 @@ module hero_fsm_wang (
       end
 
       if (step_en) begin
-        logic ml_rise, ml_fall, mr_rise, mm_rise;
-        ml_rise =  p1_in.mouse_l && !ml_prev_r;
-        ml_fall = !p1_in.mouse_l &&  ml_prev_r;
-        mr_rise =  p1_in.mouse_r && !mr_prev_r;
-        mm_rise =  p1_in.mouse_m && !mm_prev_r;
-        ml_prev_r <= p1_in.mouse_l;
-        mr_prev_r <= p1_in.mouse_r;
-        mm_prev_r <= p1_in.mouse_m;
+        logic ml_rise, ml_fall, mr_rise, trig_rise;
+        ml_rise   =  p1_in.mouse_l    && !ml_prev_r;
+        ml_fall   = !p1_in.mouse_l    &&  ml_prev_r;
+        mr_rise   =  p1_in.mouse_r    && !mr_prev_r;
+        trig_rise =  p1_in.trigger_aa && !trig_prev_r;
+        ml_prev_r   <= p1_in.mouse_l;
+        mr_prev_r   <= p1_in.mouse_r;
+        trig_prev_r <= p1_in.trigger_aa;
 
         next_aa_hit_cnt <= wang.aa_hit_cnt;
 
@@ -178,10 +185,16 @@ module hero_fsm_wang (
           burn_subcnt_r <= 5'd0;
           lmb_armed_r   <= 1'b0;
         end else begin
-          if (wang.stun_timer > 12'd0 || wang.lmb_cd > 12'd0)
+          if (wang.stun_timer > 12'd0 || wang.lmb_cd > 12'd0 || wang.reload_timer > 12'd0 || wang.ammo == 3'd0)
             lmb_armed_r <= 1'b0;
           else if (!dash_busy_r && ml_rise)
             lmb_armed_r <= 1'b1;
+
+          // SW0-SW7 Queueing Theory Reload (allowed anytime ammo < 6 and not mid-dash)
+          if (p1_in.reload_req && wang.reload_timer == 12'd0 && wang.ammo < WANG_MAG_SIZE && !dash_busy_r) begin
+            start_reload_pulse <= 1'b1;
+            lmb_armed_r        <= 1'b0;
+          end
 
           // ------------------------------------------------------------------
           // 1. Active Burn Aura 0.5s periodic pulse (計算機解構)
@@ -248,8 +261,8 @@ module hero_fsm_wang (
             //    RMB/MMB: Self-centered instant press-to-cast
             //    AA: Auto-aim melee (no manual aim arrow)
             // ----------------------------------------------------------------
-            if (mm_rise && wang.mmb_cd == 12'd0) begin
-              // MMB: 停機 (120 px stun 0.6s + blind 3.0s + EMP wave)
+            if (trig_rise && wang.mmb_cd == 12'd0) begin
+              // Pmod Button (Challenger Skill): 停機 (120 px stun 0.6s + blind 3.0s + EMP wave)
               lmb_armed_r         <= 1'b0;
               set_mmb_cd          <= 1'b1;
               mmb_emp_pulse       <= 1'b1;
@@ -276,9 +289,11 @@ module hero_fsm_wang (
                 evt_out.blind_ticks       <= WANG_MMB_BLIND_TICKS;
                 evt_out.interrupt_channel <= 1'b1;
               end
-            end else if (mr_rise && wang_stats.rmb_unlocked && wang.rmb_cd == 12'd0) begin
-              // RMB: 計算機解構 (10% max HP shield 2.5s + 85 px burn 4.5s)
+            end else if (mr_rise && wang_stats.rmb_unlocked && wang.rmb_cd == 12'd0 &&
+                         wang.reload_timer == 12'd0 && wang.ammo > 3'd0) begin
+              // RMB: 計算機解構 (8% max HP shield 2.5s + 85 px burn 4.5s)
               lmb_armed_r         <= 1'b0;
+              consume_ammo_pulse  <= 1'b1;
               set_rmb_cd          <= 1'b1;
               rmb_shield_pulse    <= 1'b1;
               rmb_burn_tick_pulse <= 1'b1;
@@ -294,9 +309,11 @@ module hero_fsm_wang (
               aoe_req.y           <= wy;
               aoe_req.radius_px   <= WANG_RMB_RADIUS_PX[7:0];
               aoe_req.ttl_ticks   <= 12'd30;
-            end else if (ml_fall && lmb_armed_r && wang.lmb_cd == 12'd0) begin
+            end else if (ml_fall && lmb_armed_r && wang.lmb_cd == 12'd0 &&
+                         wang.reload_timer == 12'd0 && wang.ammo > 3'd0) begin
               // LMB: 匯流排衝撞 (Release-to-Dash! Fixed 14-tick dash + knockback!)
               lmb_armed_r         <= 1'b0;
+              consume_ammo_pulse  <= 1'b1;
               set_lmb_cd          <= 1'b1;
               dash_start_pulse    <= 1'b1;
               dash_busy_r         <= 1'b1;
@@ -308,8 +325,11 @@ module hero_fsm_wang (
               reveal_pulse        <= 1'b1;
               skill_anim_override <= ANIM_LMB_CAST;
               skill_anim_valid    <= 1'b1;
-            end else if (p1_in.trigger_aa && wang.aa_cd == 12'd0) begin
-              // Trigger AA: 55 px auto-aim melee, 3rd hit adds 4% max HP & -1.0s LMB CD
+            end else if (p1_in.mouse_m && wang.aa_cd == 12'd0 &&
+                         wang.reload_timer == 12'd0 && wang.ammo > 3'd0) begin
+              // Middle Mouse AA: 90 px auto-aim melee, 3rd hit adds 6% max HP & -1.0s LMB CD
+              // Priority: Hero > Minion > dyy (Boss > Vanguard) > Tower > Nexus
+              consume_ammo_pulse  <= 1'b1;
               set_aa_cd           <= 1'b1;
               reveal_pulse        <= 1'b1;
               skill_anim_override <= ANIM_AA;
@@ -317,12 +337,14 @@ module hero_fsm_wang (
               next_aa_hit_cnt     <= aa_is_3rd_w ? 2'd0 : (wang.aa_hit_cnt + 2'd1);
               if (aa_is_3rd_w) lmb_cd_reduce_pulse <= 1'b1;
 
-              // Priority target selection within 55 px (+ hitbox radius margin)
               if (yang.alive && in_yang_aa) begin
                 evt_out.valid    <= 1'b1;
                 evt_out.tgt_kind <= TGT_HERO_2P;
                 evt_out.src      <= DMG_SRC_HERO_1P;
                 evt_out.raw_dmg  <= aa_tot_w;
+              end else if (enemy_minion_in_aa) begin
+                // Leave evt_out.valid = 0 so game_engine settles AA onto enemy minion in MF_MINION_SPLASH
+                evt_out.valid    <= 1'b0;
               end else if (boss.alive && in_boss_aa) begin
                 evt_out.valid    <= 1'b1;
                 evt_out.tgt_kind <= TGT_BOSS;
@@ -352,7 +374,6 @@ module hero_fsm_wang (
                 evt_out.src      <= DMG_SRC_HERO_1P;
                 evt_out.raw_dmg  <= aa_tot_w;
               end
-              // Note: Melee AA hit on nearest enemy minion is checked in game_engine minion loop
             end
           end
         end

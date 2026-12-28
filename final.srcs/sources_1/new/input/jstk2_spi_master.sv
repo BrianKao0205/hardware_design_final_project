@@ -208,13 +208,15 @@ module jstk2_spi_master #(
 
       trigger_aa = btn_c;
     end else begin
-      if (jstk_x < LO_TH)      move_dx = -2'sd1;
-      else if (jstk_x > HI_TH) move_dx =  2'sd1;
+      // Rotated 90 deg CCW on screen:
+      //   new_dx = old_dy  (JSTK2 Y > HI -> -1 Left, JSTK2 Y < LO -> +1 Right)
+      //   new_dy = -old_dx (JSTK2 X < LO -> +1 Down, JSTK2 X > HI -> -1 Up)
+      if (jstk_y > HI_TH)      move_dx = -2'sd1;
+      else if (jstk_y < LO_TH) move_dx =  2'sd1;
       else                     move_dx =  2'sd0;
 
-      // JSTK2 up (>HI_TH) maps to screen North (-1)
-      if (jstk_y > HI_TH)      move_dy = -2'sd1;
-      else if (jstk_y < LO_TH) move_dy =  2'sd1;
+      if (jstk_x < LO_TH)      move_dy =  2'sd1;
+      else if (jstk_x > HI_TH) move_dy = -2'sd1;
       else                     move_dy =  2'sd0;
 
       trigger_aa = trig_deb;

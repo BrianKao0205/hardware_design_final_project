@@ -55,18 +55,21 @@ module state_buffer (
       display_state.heroes[1].alive    <= 1'b1;
       display_state.heroes[1].x        <= HERO_2P_SPAWN_X;
       display_state.heroes[1].y        <= HERO_2P_SPAWN_Y;
-      display_state.heroes[1].hp       <= 14'd2700;
+      display_state.heroes[1].hp       <= 14'd2000;
       display_state.heroes[1].level    <= 4'd1;
       display_state.heroes[1].ammo     <= YANG_MAG_SIZE;
     end else begin
-      if (rx_state_valid && vga_frame_start) begin
-        display_state <= rx_state_pkt;
-        staging_dirty <= 1'b0;
-      end else if (rx_state_valid) begin
-        staging_buf   <= rx_state_pkt;
-        staging_dirty <= 1'b1;
-      end else if (vga_frame_start && staging_dirty) begin
+      if (rx_state_valid) begin
+        staging_buf <= rx_state_pkt;
+      end
+
+      if (vga_frame_start && staging_dirty) begin
         display_state <= staging_buf;
+      end
+
+      if (rx_state_valid) begin
+        staging_dirty <= 1'b1;
+      end else if (vga_frame_start) begin
         staging_dirty <= 1'b0;
       end
     end

@@ -50,7 +50,7 @@ module hero_fsm_yang (
   logic       charging_r;
   logic [4:0] charge_ticks_r;
   logic [4:0] charge_dir_r;
-  logic       ml_prev_r, mr_prev_r, mm_prev_r;
+  logic       ml_prev_r, mr_prev_r, trig_prev_r;
   logic       lmb_armed_r, rmb_armed_r;
   logic [4:0] last_move_dir32_r;
 
@@ -73,7 +73,7 @@ module hero_fsm_yang (
       charge_dir_r        <= 5'd8;
       ml_prev_r           <= 1'b0;
       mr_prev_r           <= 1'b0;
-      mm_prev_r           <= 1'b0;
+      trig_prev_r         <= 1'b0;
       lmb_armed_r         <= 1'b0;
       rmb_armed_r         <= 1'b0;
       last_move_dir32_r   <= 5'd8; // World South = UP on 2P flipped screen
@@ -115,15 +115,15 @@ module hero_fsm_yang (
         lmb_armed_r    <= 1'b0;
         rmb_armed_r    <= 1'b0;
       end else if (step_en) begin
-        logic ml_rise, ml_fall, mr_rise, mr_fall, mm_rise;
-        ml_rise =  p2_in.mouse_l && !ml_prev_r;
-        ml_fall = !p2_in.mouse_l &&  ml_prev_r;
-        mr_rise =  p2_in.mouse_r && !mr_prev_r;
-        mr_fall = !p2_in.mouse_r &&  mr_prev_r;
-        mm_rise =  p2_in.mouse_m && !mm_prev_r;
-        ml_prev_r <= p2_in.mouse_l;
-        mr_prev_r <= p2_in.mouse_r;
-        mm_prev_r <= p2_in.mouse_m;
+        logic ml_rise, ml_fall, mr_rise, mr_fall, trig_rise;
+        ml_rise   =  p2_in.mouse_l    && !ml_prev_r;
+        ml_fall   = !p2_in.mouse_l    &&  ml_prev_r;
+        mr_rise   =  p2_in.mouse_r    && !mr_prev_r;
+        mr_fall   = !p2_in.mouse_r    &&  mr_prev_r;
+        trig_rise =  p2_in.trigger_aa && !trig_prev_r;
+        ml_prev_r   <= p2_in.mouse_l;
+        mr_prev_r   <= p2_in.mouse_r;
+        trig_prev_r <= p2_in.trigger_aa;
 
         // Track last non-zero movement direction for MMB 舜人 blink!
         if (yang.alive && (p2_in.move_dx != 2'sd0 || p2_in.move_dy != 2'sd0))
@@ -196,8 +196,8 @@ module hero_fsm_yang (
             //    MMB 舜人:     Blink in LAST MOVEMENT DIRECTION!
             //    AA (trigger): Auto-aims nearest enemy (no manual aim arrow)!
             // ----------------------------------------------------------------
-            if (mm_rise && yang.mmb_cd == 12'd0) begin
-              // MMB: 舜人 (fixed 160 px instant blink in last_move_dir32_r!)
+            if (trig_rise && yang.mmb_cd == 12'd0) begin
+              // Pmod Button (Challenger Skill): 舜人 (fixed 160 px instant blink in last_move_dir32_r!)
               lmb_armed_r         <= 1'b0;
               rmb_armed_r         <= 1'b0;
               set_mmb_cd          <= 1'b1;
@@ -243,8 +243,8 @@ module hero_fsm_yang (
               cancel_rmb_haste    <= 1'b1;
               skill_anim_override <= ANIM_LMB_CHARGE;
               skill_anim_valid    <= 1'b1;
-            end else if (p2_in.trigger_aa && yang.aa_cd == 12'd0) begin
-              // Trigger AA: 200 px auto-aim single-target shot @ 9 px/f
+            end else if (p2_in.mouse_m && yang.aa_cd == 12'd0) begin
+              // Middle Mouse AA: 200 px auto-aim single-target shot @ 9 px/f
               set_aa_cd           <= 1'b1;
               reveal_pulse        <= 1'b1;
               cancel_rmb_haste    <= 1'b1;

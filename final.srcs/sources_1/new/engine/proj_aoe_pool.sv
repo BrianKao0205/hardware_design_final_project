@@ -108,14 +108,16 @@ module proj_aoe_pool (
       chk_r_w     = cur_p.half_width_px + HITBOX_VANG_R;
       chk_kind_w  = TGT_VANGUARD;
     end else if (proj_chk_sub >= 5'd5 && proj_chk_sub <= 5'd8) begin
-      chk_valid_w = (cur_p.ptype != PROJ_TOWER) && towers[chk_ti_w].alive && (towers[chk_ti_w].team == enemy_t_w);
+      chk_valid_w = (cur_p.ptype == PROJ_YANG_AA || cur_p.ptype == PROJ_MINION_RNG || cur_p.ptype == PROJ_MINION_CAN) &&
+                    towers[chk_ti_w].alive && (towers[chk_ti_w].team == enemy_t_w);
       chk_tx_w    = TOWER_X[chk_ti_w];
       chk_ty_w    = TOWER_Y[chk_ti_w];
       chk_r_w     = cur_p.half_width_px + HITBOX_TOWER_R;
       chk_kind_w  = TGT_TOWER;
       chk_idx_w   = {3'd0, chk_ti_w};
     end else if (proj_chk_sub == 5'd9) begin
-      chk_valid_w = (cur_p.ptype != PROJ_TOWER) && nexus[enemy_t_w].alive;
+      chk_valid_w = (cur_p.ptype == PROJ_YANG_AA || cur_p.ptype == PROJ_MINION_RNG || cur_p.ptype == PROJ_MINION_CAN) &&
+                    nexus[enemy_t_w].alive;
       chk_tx_w    = nex_x_w;
       chk_ty_w    = nex_y_w;
       chk_r_w     = cur_p.half_width_px + HITBOX_NEXUS_R;

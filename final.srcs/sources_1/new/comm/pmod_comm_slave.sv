@@ -61,6 +61,7 @@ module pmod_comm_slave #(
     tx_pkt_build.mouse_m    = p2_input_in.mouse_m;
     tx_pkt_build.reload_req = p2_input_in.reload_req;
     tx_pkt_build.sw_all_up  = p2_input_in.sw_all_up;
+    tx_pkt_build.cover_btn  = p2_input_in.cover_btn;
   end
 
   uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_tx (

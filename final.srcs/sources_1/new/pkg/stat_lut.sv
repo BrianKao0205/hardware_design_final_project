@@ -18,514 +18,487 @@ module stat_lut (
 );
   import game_pkg::*;
 
-  // Clamp invalid level 0 to Lv.1 to guarantee safe combinational outputs
   level_t lvl_safe;
   always_comb begin
     lvl_safe = (level == 4'd0) ? MIN_LEVEL : level;
   end
 
-  // --------------------------------------------------------------------------
-  // Shared Lv.1-15 Progression Tables (EXP curve, Kill EXP, Respawn Ticks)
-  // --------------------------------------------------------------------------
-  // EXP curve tuned to 25s wave cadence (145-195 EXP/wave/lane):
-  //   Lv.1->4 cumulative = 720 EXP (~1:50-2:00, aligns with 2:00 dyy Boss spawn)
-  //   Lv.1->15 cumulative = 8000 EXP
   exp_t    exp_next_val;
   exp_t    kill_exp_val;
   tick12_t respawn_val;
 
   always_comb begin
     unique case (lvl_safe)
-      4'd1:  begin exp_next_val = 12'd180; kill_exp_val = 12'd235; respawn_val = 12'd300;  end // 5s
-      4'd2:  begin exp_next_val = 12'd240; kill_exp_val = 12'd270; respawn_val = 12'd360;  end // 6s
-      4'd3:  begin exp_next_val = 12'd300; kill_exp_val = 12'd305; respawn_val = 12'd420;  end // 7s
-      4'd4:  begin exp_next_val = 12'd360; kill_exp_val = 12'd340; respawn_val = 12'd480;  end // 8s
-      4'd5:  begin exp_next_val = 12'd420; kill_exp_val = 12'd375; respawn_val = 12'd540;  end // 9s
-      4'd6:  begin exp_next_val = 12'd480; kill_exp_val = 12'd410; respawn_val = 12'd600;  end // 10s
-      4'd7:  begin exp_next_val = 12'd540; kill_exp_val = 12'd445; respawn_val = 12'd660;  end // 11s
-      4'd8:  begin exp_next_val = 12'd600; kill_exp_val = 12'd480; respawn_val = 12'd720;  end // 12s
-      4'd9:  begin exp_next_val = 12'd660; kill_exp_val = 12'd515; respawn_val = 12'd780;  end // 13s
-      4'd10: begin exp_next_val = 12'd720; kill_exp_val = 12'd550; respawn_val = 12'd840;  end // 14s
-      4'd11: begin exp_next_val = 12'd780; kill_exp_val = 12'd585; respawn_val = 12'd900;  end // 15s
-      4'd12: begin exp_next_val = 12'd840; kill_exp_val = 12'd620; respawn_val = 12'd960;  end // 16s
-      4'd13: begin exp_next_val = 12'd900; kill_exp_val = 12'd655; respawn_val = 12'd1020; end // 17s
-      4'd14: begin exp_next_val = 12'd980; kill_exp_val = 12'd690; respawn_val = 12'd1080; end // 18s
-      4'd15: begin exp_next_val = 12'd0;   kill_exp_val = 12'd725; respawn_val = 12'd1140; end // 19s (MAX)
+      4'd1:  begin exp_next_val = 12'd180; kill_exp_val = 12'd235; respawn_val = 12'd300; end // 5s
+      4'd2:  begin exp_next_val = 12'd240; kill_exp_val = 12'd270; respawn_val = 12'd360; end // 6s
+      4'd3:  begin exp_next_val = 12'd300; kill_exp_val = 12'd305; respawn_val = 12'd420; end // 7s
+      4'd4:  begin exp_next_val = 12'd360; kill_exp_val = 12'd340; respawn_val = 12'd480; end // 8s
+      4'd5:  begin exp_next_val = 12'd420; kill_exp_val = 12'd375; respawn_val = 12'd540; end // 9s
+      4'd6:  begin exp_next_val = 12'd480; kill_exp_val = 12'd410; respawn_val = 12'd600; end // 10s
+      4'd7:  begin exp_next_val = 12'd540; kill_exp_val = 12'd445; respawn_val = 12'd660; end // 11s
+      4'd8:  begin exp_next_val = 12'd600; kill_exp_val = 12'd480; respawn_val = 12'd720; end // 12s
+      4'd9:  begin exp_next_val = 12'd660; kill_exp_val = 12'd515; respawn_val = 12'd780; end // 13s
+      4'd10:  begin exp_next_val = 12'd720; kill_exp_val = 12'd550; respawn_val = 12'd840; end // 14s
+      4'd11:  begin exp_next_val = 12'd780; kill_exp_val = 12'd585; respawn_val = 12'd900; end // 15s
+      4'd12:  begin exp_next_val = 12'd840; kill_exp_val = 12'd620; respawn_val = 12'd960; end // 16s
+      4'd13:  begin exp_next_val = 12'd900; kill_exp_val = 12'd655; respawn_val = 12'd1020; end // 17s
+      4'd14:  begin exp_next_val = 12'd980; kill_exp_val = 12'd690; respawn_val = 12'd1080; end // 18s
+      4'd15:  begin exp_next_val = 12'd0; kill_exp_val = 12'd725; respawn_val = 12'd1140; end // 19s
       default: begin exp_next_val = 12'd180; kill_exp_val = 12'd235; respawn_val = 12'd300; end
     endcase
   end
 
-  // --------------------------------------------------------------------------
-  // Hero-Specific Lv.1-15 Stat & Skill Cooldown Lookup Tables
-  // --------------------------------------------------------------------------
-  // All per-level linear formulas use d = (lvl - 1):
-  //   Wang: HP=3400+420*d (3400..9280), Regen=25+3*d, AA=180+22*d,
-  //         LMB=260+30*d, RMB_burn=75+12*d
-  //   Yang: HP=2700+310*d (2700..7040), Regen=18+2*d, AA=45+6*d,
-  //         LMB=310+38*d, RMB=420+45*d
-  //
-  // CD Reduction Milestones (Lv.4 / 8 / 12 / 15):
-  //   Wang LMB (5 tiers): 10.0 / 9.2 / 8.4 / 7.6 / 7.0s -> Lv.1 / 4 / 8 / 12 / 15
-  //   Wang RMB (4 tiers): 10.0 / 9.0 / 8.2 / 7.5s       -> Lv.4 / 8 / 12 / 15
-  //   Yang LMB (4 tiers):  1.8 / 1.6 / 1.4 / 1.2s       -> Lv.1 / 4 / 8 / 12+
-  //   Yang RMB (4 tiers): 14.0 / 12.0 / 10.5 / 9.0s     -> Lv.4 / 8 / 12 / 15
-  // --------------------------------------------------------------------------
+  // Per-level linear formulas (d = lvl - 1):
+  //   Wang: HP=2600+260*d (2600..6240), Regen=6+d, AA=240+28*d,
+  //         LMB=380+42*d, RMB_burn=120+18*d, 6% maxHP burst, 8% shield
+  //   Yang: HP=2000+200*d (2000..4800), Regen=5+d, AA=160+20*d,
+  //         LMB=620+68*d (sniper), RMB=480+52*d
+  //   Shared: Fountain=10%/s, Medpack=12%, BossKill=15%
   always_comb begin
-    // Default zero initialization (prevents inferred latches)
     stats = '0;
-
-    // Shared progression & unlock fields
     stats.rmb_unlocked    = (lvl_safe >= RMB_UNLOCK_LEVEL);
     stats.exp_to_next     = exp_next_val;
     stats.kill_exp_reward = kill_exp_val;
     stats.respawn_ticks   = respawn_val;
 
     if (hero_id == HERO_WANG) begin
-      // ======================================================================
-      // 1P Hero: 王廷基 (Wang Ting-Chi)
-      // ======================================================================
       stats.mmb_cd_ticks = WANG_MMB_CD_TICKS; // 35.0s = 2100 ticks
-
       unique case (lvl_safe)
         4'd1: begin
-          stats.max_hp               = 14'd3400;
-          stats.hp_regen_ps          = 8'd25;
-          stats.aa_dmg               = 12'd180;
-          stats.lmb_dmg              = 12'd260;
-          stats.lmb_cd_ticks         = 12'd600; // 10.0s
-          stats.rmb_dmg              = 12'd75;
-          stats.rmb_cd_ticks         = 12'd600; // Locked
-          stats.wang_pct4_hp         = 12'd136; // 4% of 3400
-          stats.wang_shield_hp       = 12'd340; // 10% of 3400
-          stats.wang_burn_minion_dmg = 12'd97;  // 1.3x of 75
-          stats.fountain_heal_ps     = 14'd510; // 15% of 3400
-          stats.medpack_heal         = 14'd612; // 18% of 3400
-          stats.boss_kill_heal       = 14'd850; // 25% of 3400
+          stats.max_hp               = 14'd2600;
+          stats.hp_regen_ps          = 8'd6;
+          stats.aa_dmg               = 12'd240;
+          stats.lmb_dmg              = 12'd380;
+          stats.lmb_cd_ticks         = 12'd600;
+          stats.rmb_dmg              = 12'd120;
+          stats.rmb_cd_ticks         = 12'd600;
+          stats.wang_pct4_hp         = 12'd156;
+          stats.wang_shield_hp       = 12'd208;
+          stats.wang_burn_minion_dmg = 12'd156;
+          stats.fountain_heal_ps     = 14'd260;
+          stats.medpack_heal         = 14'd312;
+          stats.boss_kill_heal       = 14'd390;
         end
         4'd2: begin
-          stats.max_hp               = 14'd3820;
-          stats.hp_regen_ps          = 8'd28;
-          stats.aa_dmg               = 12'd202;
-          stats.lmb_dmg              = 12'd290;
+          stats.max_hp               = 14'd2860;
+          stats.hp_regen_ps          = 8'd7;
+          stats.aa_dmg               = 12'd268;
+          stats.lmb_dmg              = 12'd422;
           stats.lmb_cd_ticks         = 12'd600;
-          stats.rmb_dmg              = 12'd87;
+          stats.rmb_dmg              = 12'd138;
           stats.rmb_cd_ticks         = 12'd600;
-          stats.wang_pct4_hp         = 12'd152;
-          stats.wang_shield_hp       = 12'd382;
-          stats.wang_burn_minion_dmg = 12'd113;
-          stats.fountain_heal_ps     = 14'd573;
-          stats.medpack_heal         = 14'd687;
-          stats.boss_kill_heal       = 14'd955;
+          stats.wang_pct4_hp         = 12'd171;
+          stats.wang_shield_hp       = 12'd228;
+          stats.wang_burn_minion_dmg = 12'd179;
+          stats.fountain_heal_ps     = 14'd286;
+          stats.medpack_heal         = 14'd343;
+          stats.boss_kill_heal       = 14'd429;
         end
         4'd3: begin
-          stats.max_hp               = 14'd4240;
-          stats.hp_regen_ps          = 8'd31;
-          stats.aa_dmg               = 12'd224;
-          stats.lmb_dmg              = 12'd320;
+          stats.max_hp               = 14'd3120;
+          stats.hp_regen_ps          = 8'd8;
+          stats.aa_dmg               = 12'd296;
+          stats.lmb_dmg              = 12'd464;
           stats.lmb_cd_ticks         = 12'd600;
-          stats.rmb_dmg              = 12'd99;
+          stats.rmb_dmg              = 12'd156;
           stats.rmb_cd_ticks         = 12'd600;
-          stats.wang_pct4_hp         = 12'd169;
-          stats.wang_shield_hp       = 12'd424;
-          stats.wang_burn_minion_dmg = 12'd128;
-          stats.fountain_heal_ps     = 14'd636;
-          stats.medpack_heal         = 14'd763;
-          stats.boss_kill_heal       = 14'd1060;
+          stats.wang_pct4_hp         = 12'd187;
+          stats.wang_shield_hp       = 12'd249;
+          stats.wang_burn_minion_dmg = 12'd202;
+          stats.fountain_heal_ps     = 14'd312;
+          stats.medpack_heal         = 14'd374;
+          stats.boss_kill_heal       = 14'd468;
         end
         4'd4: begin
-          stats.max_hp               = 14'd4660;
-          stats.hp_regen_ps          = 8'd34;
-          stats.aa_dmg               = 12'd246;
-          stats.lmb_dmg              = 12'd350;
-          stats.lmb_cd_ticks         = 12'd552; // 9.2s
-          stats.rmb_dmg              = 12'd111;
-          stats.rmb_cd_ticks         = 12'd600; // 10.0s (Unlocked)
-          stats.wang_pct4_hp         = 12'd186;
-          stats.wang_shield_hp       = 12'd466;
-          stats.wang_burn_minion_dmg = 12'd144;
-          stats.fountain_heal_ps     = 14'd699;
-          stats.medpack_heal         = 14'd838;
-          stats.boss_kill_heal       = 14'd1165;
+          stats.max_hp               = 14'd3380;
+          stats.hp_regen_ps          = 8'd9;
+          stats.aa_dmg               = 12'd324;
+          stats.lmb_dmg              = 12'd506;
+          stats.lmb_cd_ticks         = 12'd552;
+          stats.rmb_dmg              = 12'd174;
+          stats.rmb_cd_ticks         = 12'd600;
+          stats.wang_pct4_hp         = 12'd202;
+          stats.wang_shield_hp       = 12'd270;
+          stats.wang_burn_minion_dmg = 12'd226;
+          stats.fountain_heal_ps     = 14'd338;
+          stats.medpack_heal         = 14'd405;
+          stats.boss_kill_heal       = 14'd507;
         end
         4'd5: begin
-          stats.max_hp               = 14'd5080;
-          stats.hp_regen_ps          = 8'd37;
-          stats.aa_dmg               = 12'd268;
-          stats.lmb_dmg              = 12'd380;
+          stats.max_hp               = 14'd3640;
+          stats.hp_regen_ps          = 8'd10;
+          stats.aa_dmg               = 12'd352;
+          stats.lmb_dmg              = 12'd548;
           stats.lmb_cd_ticks         = 12'd552;
-          stats.rmb_dmg              = 12'd123;
+          stats.rmb_dmg              = 12'd192;
           stats.rmb_cd_ticks         = 12'd600;
-          stats.wang_pct4_hp         = 12'd203;
-          stats.wang_shield_hp       = 12'd508;
-          stats.wang_burn_minion_dmg = 12'd159;
-          stats.fountain_heal_ps     = 14'd762;
-          stats.medpack_heal         = 14'd914;
-          stats.boss_kill_heal       = 14'd1270;
+          stats.wang_pct4_hp         = 12'd218;
+          stats.wang_shield_hp       = 12'd291;
+          stats.wang_burn_minion_dmg = 12'd249;
+          stats.fountain_heal_ps     = 14'd364;
+          stats.medpack_heal         = 14'd436;
+          stats.boss_kill_heal       = 14'd546;
         end
         4'd6: begin
-          stats.max_hp               = 14'd5500;
-          stats.hp_regen_ps          = 8'd40;
-          stats.aa_dmg               = 12'd290;
-          stats.lmb_dmg              = 12'd410;
+          stats.max_hp               = 14'd3900;
+          stats.hp_regen_ps          = 8'd11;
+          stats.aa_dmg               = 12'd380;
+          stats.lmb_dmg              = 12'd590;
           stats.lmb_cd_ticks         = 12'd552;
-          stats.rmb_dmg              = 12'd135;
+          stats.rmb_dmg              = 12'd210;
           stats.rmb_cd_ticks         = 12'd600;
-          stats.wang_pct4_hp         = 12'd220;
-          stats.wang_shield_hp       = 12'd550;
-          stats.wang_burn_minion_dmg = 12'd175;
-          stats.fountain_heal_ps     = 14'd825;
-          stats.medpack_heal         = 14'd990;
-          stats.boss_kill_heal       = 14'd1375;
+          stats.wang_pct4_hp         = 12'd234;
+          stats.wang_shield_hp       = 12'd312;
+          stats.wang_burn_minion_dmg = 12'd273;
+          stats.fountain_heal_ps     = 14'd390;
+          stats.medpack_heal         = 14'd468;
+          stats.boss_kill_heal       = 14'd585;
         end
         4'd7: begin
-          stats.max_hp               = 14'd5920;
-          stats.hp_regen_ps          = 8'd43;
-          stats.aa_dmg               = 12'd312;
-          stats.lmb_dmg              = 12'd440;
+          stats.max_hp               = 14'd4160;
+          stats.hp_regen_ps          = 8'd12;
+          stats.aa_dmg               = 12'd408;
+          stats.lmb_dmg              = 12'd632;
           stats.lmb_cd_ticks         = 12'd552;
-          stats.rmb_dmg              = 12'd147;
+          stats.rmb_dmg              = 12'd228;
           stats.rmb_cd_ticks         = 12'd600;
-          stats.wang_pct4_hp         = 12'd236;
-          stats.wang_shield_hp       = 12'd592;
-          stats.wang_burn_minion_dmg = 12'd191;
-          stats.fountain_heal_ps     = 14'd888;
-          stats.medpack_heal         = 14'd1065;
-          stats.boss_kill_heal       = 14'd1480;
+          stats.wang_pct4_hp         = 12'd249;
+          stats.wang_shield_hp       = 12'd332;
+          stats.wang_burn_minion_dmg = 12'd296;
+          stats.fountain_heal_ps     = 14'd416;
+          stats.medpack_heal         = 14'd499;
+          stats.boss_kill_heal       = 14'd624;
         end
         4'd8: begin
-          stats.max_hp               = 14'd6340;
-          stats.hp_regen_ps          = 8'd46;
-          stats.aa_dmg               = 12'd334;
-          stats.lmb_dmg              = 12'd470;
-          stats.lmb_cd_ticks         = 12'd504; // 8.4s
-          stats.rmb_dmg              = 12'd159;
-          stats.rmb_cd_ticks         = 12'd540; // 9.0s
-          stats.wang_pct4_hp         = 12'd253;
-          stats.wang_shield_hp       = 12'd634;
-          stats.wang_burn_minion_dmg = 12'd206;
-          stats.fountain_heal_ps     = 14'd951;
-          stats.medpack_heal         = 14'd1141;
-          stats.boss_kill_heal       = 14'd1585;
+          stats.max_hp               = 14'd4420;
+          stats.hp_regen_ps          = 8'd13;
+          stats.aa_dmg               = 12'd436;
+          stats.lmb_dmg              = 12'd674;
+          stats.lmb_cd_ticks         = 12'd504;
+          stats.rmb_dmg              = 12'd246;
+          stats.rmb_cd_ticks         = 12'd540;
+          stats.wang_pct4_hp         = 12'd265;
+          stats.wang_shield_hp       = 12'd353;
+          stats.wang_burn_minion_dmg = 12'd319;
+          stats.fountain_heal_ps     = 14'd442;
+          stats.medpack_heal         = 14'd530;
+          stats.boss_kill_heal       = 14'd663;
         end
         4'd9: begin
-          stats.max_hp               = 14'd6760;
-          stats.hp_regen_ps          = 8'd49;
-          stats.aa_dmg               = 12'd356;
-          stats.lmb_dmg              = 12'd500;
+          stats.max_hp               = 14'd4680;
+          stats.hp_regen_ps          = 8'd14;
+          stats.aa_dmg               = 12'd464;
+          stats.lmb_dmg              = 12'd716;
           stats.lmb_cd_ticks         = 12'd504;
-          stats.rmb_dmg              = 12'd171;
+          stats.rmb_dmg              = 12'd264;
           stats.rmb_cd_ticks         = 12'd540;
-          stats.wang_pct4_hp         = 12'd270;
-          stats.wang_shield_hp       = 12'd676;
-          stats.wang_burn_minion_dmg = 12'd222;
-          stats.fountain_heal_ps     = 14'd1014;
-          stats.medpack_heal         = 14'd1216;
-          stats.boss_kill_heal       = 14'd1690;
+          stats.wang_pct4_hp         = 12'd280;
+          stats.wang_shield_hp       = 12'd374;
+          stats.wang_burn_minion_dmg = 12'd343;
+          stats.fountain_heal_ps     = 14'd468;
+          stats.medpack_heal         = 14'd561;
+          stats.boss_kill_heal       = 14'd702;
         end
         4'd10: begin
-          stats.max_hp               = 14'd7180;
-          stats.hp_regen_ps          = 8'd52;
-          stats.aa_dmg               = 12'd378;
-          stats.lmb_dmg              = 12'd530;
+          stats.max_hp               = 14'd4940;
+          stats.hp_regen_ps          = 8'd15;
+          stats.aa_dmg               = 12'd492;
+          stats.lmb_dmg              = 12'd758;
           stats.lmb_cd_ticks         = 12'd504;
-          stats.rmb_dmg              = 12'd183;
+          stats.rmb_dmg              = 12'd282;
           stats.rmb_cd_ticks         = 12'd540;
-          stats.wang_pct4_hp         = 12'd287;
-          stats.wang_shield_hp       = 12'd718;
-          stats.wang_burn_minion_dmg = 12'd237;
-          stats.fountain_heal_ps     = 14'd1077;
-          stats.medpack_heal         = 14'd1292;
-          stats.boss_kill_heal       = 14'd1795;
+          stats.wang_pct4_hp         = 12'd296;
+          stats.wang_shield_hp       = 12'd395;
+          stats.wang_burn_minion_dmg = 12'd366;
+          stats.fountain_heal_ps     = 14'd494;
+          stats.medpack_heal         = 14'd592;
+          stats.boss_kill_heal       = 14'd741;
         end
         4'd11: begin
-          stats.max_hp               = 14'd7600;
-          stats.hp_regen_ps          = 8'd55;
-          stats.aa_dmg               = 12'd400;
-          stats.lmb_dmg              = 12'd560;
+          stats.max_hp               = 14'd5200;
+          stats.hp_regen_ps          = 8'd16;
+          stats.aa_dmg               = 12'd520;
+          stats.lmb_dmg              = 12'd800;
           stats.lmb_cd_ticks         = 12'd504;
-          stats.rmb_dmg              = 12'd195;
+          stats.rmb_dmg              = 12'd300;
           stats.rmb_cd_ticks         = 12'd540;
-          stats.wang_pct4_hp         = 12'd304;
-          stats.wang_shield_hp       = 12'd760;
-          stats.wang_burn_minion_dmg = 12'd253;
-          stats.fountain_heal_ps     = 14'd1140;
-          stats.medpack_heal         = 14'd1368;
-          stats.boss_kill_heal       = 14'd1900;
+          stats.wang_pct4_hp         = 12'd312;
+          stats.wang_shield_hp       = 12'd416;
+          stats.wang_burn_minion_dmg = 12'd390;
+          stats.fountain_heal_ps     = 14'd520;
+          stats.medpack_heal         = 14'd624;
+          stats.boss_kill_heal       = 14'd780;
         end
         4'd12: begin
-          stats.max_hp               = 14'd8020;
-          stats.hp_regen_ps          = 8'd58;
-          stats.aa_dmg               = 12'd422;
-          stats.lmb_dmg              = 12'd590;
-          stats.lmb_cd_ticks         = 12'd456; // 7.6s
-          stats.rmb_dmg              = 12'd207;
-          stats.rmb_cd_ticks         = 12'd492; // 8.2s
-          stats.wang_pct4_hp         = 12'd320;
-          stats.wang_shield_hp       = 12'd802;
-          stats.wang_burn_minion_dmg = 12'd269;
-          stats.fountain_heal_ps     = 14'd1203;
-          stats.medpack_heal         = 14'd1443;
-          stats.boss_kill_heal       = 14'd2005;
+          stats.max_hp               = 14'd5460;
+          stats.hp_regen_ps          = 8'd17;
+          stats.aa_dmg               = 12'd548;
+          stats.lmb_dmg              = 12'd842;
+          stats.lmb_cd_ticks         = 12'd456;
+          stats.rmb_dmg              = 12'd318;
+          stats.rmb_cd_ticks         = 12'd492;
+          stats.wang_pct4_hp         = 12'd327;
+          stats.wang_shield_hp       = 12'd436;
+          stats.wang_burn_minion_dmg = 12'd413;
+          stats.fountain_heal_ps     = 14'd546;
+          stats.medpack_heal         = 14'd655;
+          stats.boss_kill_heal       = 14'd819;
         end
         4'd13: begin
-          stats.max_hp               = 14'd8440;
-          stats.hp_regen_ps          = 8'd61;
-          stats.aa_dmg               = 12'd444;
-          stats.lmb_dmg              = 12'd620;
+          stats.max_hp               = 14'd5720;
+          stats.hp_regen_ps          = 8'd18;
+          stats.aa_dmg               = 12'd576;
+          stats.lmb_dmg              = 12'd884;
           stats.lmb_cd_ticks         = 12'd456;
-          stats.rmb_dmg              = 12'd219;
+          stats.rmb_dmg              = 12'd336;
           stats.rmb_cd_ticks         = 12'd492;
-          stats.wang_pct4_hp         = 12'd337;
-          stats.wang_shield_hp       = 12'd844;
-          stats.wang_burn_minion_dmg = 12'd284;
-          stats.fountain_heal_ps     = 14'd1266;
-          stats.medpack_heal         = 14'd1519;
-          stats.boss_kill_heal       = 14'd2110;
+          stats.wang_pct4_hp         = 12'd343;
+          stats.wang_shield_hp       = 12'd457;
+          stats.wang_burn_minion_dmg = 12'd436;
+          stats.fountain_heal_ps     = 14'd572;
+          stats.medpack_heal         = 14'd686;
+          stats.boss_kill_heal       = 14'd858;
         end
         4'd14: begin
-          stats.max_hp               = 14'd8860;
-          stats.hp_regen_ps          = 8'd64;
-          stats.aa_dmg               = 12'd466;
-          stats.lmb_dmg              = 12'd650;
+          stats.max_hp               = 14'd5980;
+          stats.hp_regen_ps          = 8'd19;
+          stats.aa_dmg               = 12'd604;
+          stats.lmb_dmg              = 12'd926;
           stats.lmb_cd_ticks         = 12'd456;
-          stats.rmb_dmg              = 12'd231;
+          stats.rmb_dmg              = 12'd354;
           stats.rmb_cd_ticks         = 12'd492;
-          stats.wang_pct4_hp         = 12'd354;
-          stats.wang_shield_hp       = 12'd886;
-          stats.wang_burn_minion_dmg = 12'd300;
-          stats.fountain_heal_ps     = 14'd1329;
-          stats.medpack_heal         = 14'd1594;
-          stats.boss_kill_heal       = 14'd2215;
+          stats.wang_pct4_hp         = 12'd358;
+          stats.wang_shield_hp       = 12'd478;
+          stats.wang_burn_minion_dmg = 12'd460;
+          stats.fountain_heal_ps     = 14'd598;
+          stats.medpack_heal         = 14'd717;
+          stats.boss_kill_heal       = 14'd897;
         end
         4'd15: begin
-          stats.max_hp               = 14'd9280;
-          stats.hp_regen_ps          = 8'd67;
-          stats.aa_dmg               = 12'd488;
-          stats.lmb_dmg              = 12'd680;
-          stats.lmb_cd_ticks         = 12'd420; // 7.0s
-          stats.rmb_dmg              = 12'd243;
-          stats.rmb_cd_ticks         = 12'd450; // 7.5s
-          stats.wang_pct4_hp         = 12'd371;
-          stats.wang_shield_hp       = 12'd928;
-          stats.wang_burn_minion_dmg = 12'd315;
-          stats.fountain_heal_ps     = 14'd1392;
-          stats.medpack_heal         = 14'd1670;
-          stats.boss_kill_heal       = 14'd2320;
+          stats.max_hp               = 14'd6240;
+          stats.hp_regen_ps          = 8'd20;
+          stats.aa_dmg               = 12'd632;
+          stats.lmb_dmg              = 12'd968;
+          stats.lmb_cd_ticks         = 12'd420;
+          stats.rmb_dmg              = 12'd372;
+          stats.rmb_cd_ticks         = 12'd450;
+          stats.wang_pct4_hp         = 12'd374;
+          stats.wang_shield_hp       = 12'd499;
+          stats.wang_burn_minion_dmg = 12'd483;
+          stats.fountain_heal_ps     = 14'd624;
+          stats.medpack_heal         = 14'd748;
+          stats.boss_kill_heal       = 14'd936;
         end
         default: begin
-          stats.max_hp               = 14'd3400;
-          stats.hp_regen_ps          = 8'd25;
-          stats.aa_dmg               = 12'd180;
-          stats.lmb_dmg              = 12'd260;
+          stats.max_hp               = 14'd2600;
+          stats.hp_regen_ps          = 8'd6;
+          stats.aa_dmg               = 12'd240;
+          stats.lmb_dmg              = 12'd380;
           stats.lmb_cd_ticks         = 12'd600;
-          stats.rmb_dmg              = 12'd75;
+          stats.rmb_dmg              = 12'd120;
           stats.rmb_cd_ticks         = 12'd600;
-          stats.wang_pct4_hp         = 12'd136;
-          stats.wang_shield_hp       = 12'd340;
-          stats.wang_burn_minion_dmg = 12'd97;
-          stats.fountain_heal_ps     = 14'd510;
-          stats.medpack_heal         = 14'd612;
-          stats.boss_kill_heal       = 14'd850;
+          stats.wang_pct4_hp         = 12'd156;
+          stats.wang_shield_hp       = 12'd208;
+          stats.wang_burn_minion_dmg = 12'd156;
+          stats.fountain_heal_ps     = 14'd260;
+          stats.medpack_heal         = 14'd312;
+          stats.boss_kill_heal       = 14'd390;
         end
       endcase
     end else begin
-      // ======================================================================
-      // 2P Hero: 楊舜仁 (Yang Shun-Jen)
-      // ======================================================================
       stats.mmb_cd_ticks = YANG_MMB_CD_TICKS; // 30.0s = 1800 ticks
-
       unique case (lvl_safe)
         4'd1: begin
-          stats.max_hp           = 14'd2700;
-          stats.hp_regen_ps      = 8'd18;
-          stats.aa_dmg           = 12'd45;
-          stats.lmb_dmg          = 12'd310;
-          stats.lmb_cd_ticks     = 12'd108; // 1.8s
-          stats.rmb_dmg          = 12'd420;
-          stats.rmb_cd_ticks     = 12'd840; // Locked
-          stats.fountain_heal_ps = 14'd405; // 15% of 2700
-          stats.medpack_heal     = 14'd486; // 18% of 2700
-          stats.boss_kill_heal   = 14'd675; // 25% of 2700
+          stats.max_hp           = 14'd2000;
+          stats.hp_regen_ps      = 8'd5;
+          stats.aa_dmg           = 12'd160;
+          stats.lmb_dmg          = 12'd620;
+          stats.lmb_cd_ticks     = 12'd108;
+          stats.rmb_dmg          = 12'd480;
+          stats.rmb_cd_ticks     = 12'd840;
+          stats.fountain_heal_ps = 14'd200;
+          stats.medpack_heal     = 14'd240;
+          stats.boss_kill_heal   = 14'd300;
         end
         4'd2: begin
-          stats.max_hp           = 14'd3010;
-          stats.hp_regen_ps      = 8'd20;
-          stats.aa_dmg           = 12'd51;
-          stats.lmb_dmg          = 12'd348;
+          stats.max_hp           = 14'd2200;
+          stats.hp_regen_ps      = 8'd6;
+          stats.aa_dmg           = 12'd180;
+          stats.lmb_dmg          = 12'd688;
           stats.lmb_cd_ticks     = 12'd108;
-          stats.rmb_dmg          = 12'd465;
+          stats.rmb_dmg          = 12'd532;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd451;
-          stats.medpack_heal     = 14'd541;
-          stats.boss_kill_heal   = 14'd752;
+          stats.fountain_heal_ps = 14'd220;
+          stats.medpack_heal     = 14'd264;
+          stats.boss_kill_heal   = 14'd330;
         end
         4'd3: begin
-          stats.max_hp           = 14'd3320;
-          stats.hp_regen_ps      = 8'd22;
-          stats.aa_dmg           = 12'd57;
-          stats.lmb_dmg          = 12'd386;
+          stats.max_hp           = 14'd2400;
+          stats.hp_regen_ps      = 8'd7;
+          stats.aa_dmg           = 12'd200;
+          stats.lmb_dmg          = 12'd756;
           stats.lmb_cd_ticks     = 12'd108;
-          stats.rmb_dmg          = 12'd510;
+          stats.rmb_dmg          = 12'd584;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd498;
-          stats.medpack_heal     = 14'd597;
-          stats.boss_kill_heal   = 14'd830;
+          stats.fountain_heal_ps = 14'd240;
+          stats.medpack_heal     = 14'd288;
+          stats.boss_kill_heal   = 14'd360;
         end
         4'd4: begin
-          stats.max_hp           = 14'd3630;
-          stats.hp_regen_ps      = 8'd24;
-          stats.aa_dmg           = 12'd63;
-          stats.lmb_dmg          = 12'd424;
-          stats.lmb_cd_ticks     = 12'd96;  // 1.6s
-          stats.rmb_dmg          = 12'd555;
-          stats.rmb_cd_ticks     = 12'd840; // 14.0s (Unlocked)
-          stats.fountain_heal_ps = 14'd544;
-          stats.medpack_heal     = 14'd653;
-          stats.boss_kill_heal   = 14'd907;
+          stats.max_hp           = 14'd2600;
+          stats.hp_regen_ps      = 8'd8;
+          stats.aa_dmg           = 12'd220;
+          stats.lmb_dmg          = 12'd824;
+          stats.lmb_cd_ticks     = 12'd96;
+          stats.rmb_dmg          = 12'd636;
+          stats.rmb_cd_ticks     = 12'd840;
+          stats.fountain_heal_ps = 14'd260;
+          stats.medpack_heal     = 14'd312;
+          stats.boss_kill_heal   = 14'd390;
         end
         4'd5: begin
-          stats.max_hp           = 14'd3940;
-          stats.hp_regen_ps      = 8'd26;
-          stats.aa_dmg           = 12'd69;
-          stats.lmb_dmg          = 12'd462;
+          stats.max_hp           = 14'd2800;
+          stats.hp_regen_ps      = 8'd9;
+          stats.aa_dmg           = 12'd240;
+          stats.lmb_dmg          = 12'd892;
           stats.lmb_cd_ticks     = 12'd96;
-          stats.rmb_dmg          = 12'd600;
+          stats.rmb_dmg          = 12'd688;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd591;
-          stats.medpack_heal     = 14'd709;
-          stats.boss_kill_heal   = 14'd985;
+          stats.fountain_heal_ps = 14'd280;
+          stats.medpack_heal     = 14'd336;
+          stats.boss_kill_heal   = 14'd420;
         end
         4'd6: begin
-          stats.max_hp           = 14'd4250;
-          stats.hp_regen_ps      = 8'd28;
-          stats.aa_dmg           = 12'd75;
-          stats.lmb_dmg          = 12'd500;
+          stats.max_hp           = 14'd3000;
+          stats.hp_regen_ps      = 8'd10;
+          stats.aa_dmg           = 12'd260;
+          stats.lmb_dmg          = 12'd960;
           stats.lmb_cd_ticks     = 12'd96;
-          stats.rmb_dmg          = 12'd645;
+          stats.rmb_dmg          = 12'd740;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd637;
-          stats.medpack_heal     = 14'd765;
-          stats.boss_kill_heal   = 14'd1062;
+          stats.fountain_heal_ps = 14'd300;
+          stats.medpack_heal     = 14'd360;
+          stats.boss_kill_heal   = 14'd450;
         end
         4'd7: begin
-          stats.max_hp           = 14'd4560;
-          stats.hp_regen_ps      = 8'd30;
-          stats.aa_dmg           = 12'd81;
-          stats.lmb_dmg          = 12'd538;
+          stats.max_hp           = 14'd3200;
+          stats.hp_regen_ps      = 8'd11;
+          stats.aa_dmg           = 12'd280;
+          stats.lmb_dmg          = 12'd1028;
           stats.lmb_cd_ticks     = 12'd96;
-          stats.rmb_dmg          = 12'd690;
+          stats.rmb_dmg          = 12'd792;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd684;
-          stats.medpack_heal     = 14'd820;
-          stats.boss_kill_heal   = 14'd1140;
+          stats.fountain_heal_ps = 14'd320;
+          stats.medpack_heal     = 14'd384;
+          stats.boss_kill_heal   = 14'd480;
         end
         4'd8: begin
-          stats.max_hp           = 14'd4870;
-          stats.hp_regen_ps      = 8'd32;
-          stats.aa_dmg           = 12'd87;
-          stats.lmb_dmg          = 12'd576;
-          stats.lmb_cd_ticks     = 12'd84;  // 1.4s
-          stats.rmb_dmg          = 12'd735;
-          stats.rmb_cd_ticks     = 12'd720; // 12.0s
-          stats.fountain_heal_ps = 14'd730;
-          stats.medpack_heal     = 14'd876;
-          stats.boss_kill_heal   = 14'd1217;
+          stats.max_hp           = 14'd3400;
+          stats.hp_regen_ps      = 8'd12;
+          stats.aa_dmg           = 12'd300;
+          stats.lmb_dmg          = 12'd1096;
+          stats.lmb_cd_ticks     = 12'd84;
+          stats.rmb_dmg          = 12'd844;
+          stats.rmb_cd_ticks     = 12'd720;
+          stats.fountain_heal_ps = 14'd340;
+          stats.medpack_heal     = 14'd408;
+          stats.boss_kill_heal   = 14'd510;
         end
         4'd9: begin
-          stats.max_hp           = 14'd5180;
-          stats.hp_regen_ps      = 8'd34;
-          stats.aa_dmg           = 12'd93;
-          stats.lmb_dmg          = 12'd614;
+          stats.max_hp           = 14'd3600;
+          stats.hp_regen_ps      = 8'd13;
+          stats.aa_dmg           = 12'd320;
+          stats.lmb_dmg          = 12'd1164;
           stats.lmb_cd_ticks     = 12'd84;
-          stats.rmb_dmg          = 12'd780;
+          stats.rmb_dmg          = 12'd896;
           stats.rmb_cd_ticks     = 12'd720;
-          stats.fountain_heal_ps = 14'd777;
-          stats.medpack_heal     = 14'd932;
-          stats.boss_kill_heal   = 14'd1295;
+          stats.fountain_heal_ps = 14'd360;
+          stats.medpack_heal     = 14'd432;
+          stats.boss_kill_heal   = 14'd540;
         end
         4'd10: begin
-          stats.max_hp           = 14'd5490;
-          stats.hp_regen_ps      = 8'd36;
-          stats.aa_dmg           = 12'd99;
-          stats.lmb_dmg          = 12'd652;
+          stats.max_hp           = 14'd3800;
+          stats.hp_regen_ps      = 8'd14;
+          stats.aa_dmg           = 12'd340;
+          stats.lmb_dmg          = 12'd1232;
           stats.lmb_cd_ticks     = 12'd84;
-          stats.rmb_dmg          = 12'd825;
+          stats.rmb_dmg          = 12'd948;
           stats.rmb_cd_ticks     = 12'd720;
-          stats.fountain_heal_ps = 14'd823;
-          stats.medpack_heal     = 14'd988;
-          stats.boss_kill_heal   = 14'd1372;
+          stats.fountain_heal_ps = 14'd380;
+          stats.medpack_heal     = 14'd456;
+          stats.boss_kill_heal   = 14'd570;
         end
         4'd11: begin
-          stats.max_hp           = 14'd5800;
-          stats.hp_regen_ps      = 8'd38;
-          stats.aa_dmg           = 12'd105;
-          stats.lmb_dmg          = 12'd690;
+          stats.max_hp           = 14'd4000;
+          stats.hp_regen_ps      = 8'd15;
+          stats.aa_dmg           = 12'd360;
+          stats.lmb_dmg          = 12'd1300;
           stats.lmb_cd_ticks     = 12'd84;
-          stats.rmb_dmg          = 12'd870;
+          stats.rmb_dmg          = 12'd1000;
           stats.rmb_cd_ticks     = 12'd720;
-          stats.fountain_heal_ps = 14'd870;
-          stats.medpack_heal     = 14'd1044;
-          stats.boss_kill_heal   = 14'd1450;
+          stats.fountain_heal_ps = 14'd400;
+          stats.medpack_heal     = 14'd480;
+          stats.boss_kill_heal   = 14'd600;
         end
         4'd12: begin
-          stats.max_hp           = 14'd6110;
-          stats.hp_regen_ps      = 8'd40;
-          stats.aa_dmg           = 12'd111;
-          stats.lmb_dmg          = 12'd728;
-          stats.lmb_cd_ticks     = 12'd72;  // 1.2s
-          stats.rmb_dmg          = 12'd915;
-          stats.rmb_cd_ticks     = 12'd630; // 10.5s
-          stats.fountain_heal_ps = 14'd916;
-          stats.medpack_heal     = 14'd1099;
-          stats.boss_kill_heal   = 14'd1527;
+          stats.max_hp           = 14'd4200;
+          stats.hp_regen_ps      = 8'd16;
+          stats.aa_dmg           = 12'd380;
+          stats.lmb_dmg          = 12'd1368;
+          stats.lmb_cd_ticks     = 12'd72;
+          stats.rmb_dmg          = 12'd1052;
+          stats.rmb_cd_ticks     = 12'd630;
+          stats.fountain_heal_ps = 14'd420;
+          stats.medpack_heal     = 14'd504;
+          stats.boss_kill_heal   = 14'd630;
         end
         4'd13: begin
-          stats.max_hp           = 14'd6420;
-          stats.hp_regen_ps      = 8'd42;
-          stats.aa_dmg           = 12'd117;
-          stats.lmb_dmg          = 12'd766;
+          stats.max_hp           = 14'd4400;
+          stats.hp_regen_ps      = 8'd17;
+          stats.aa_dmg           = 12'd400;
+          stats.lmb_dmg          = 12'd1436;
           stats.lmb_cd_ticks     = 12'd72;
-          stats.rmb_dmg          = 12'd960;
+          stats.rmb_dmg          = 12'd1104;
           stats.rmb_cd_ticks     = 12'd630;
-          stats.fountain_heal_ps = 14'd963;
-          stats.medpack_heal     = 14'd1155;
-          stats.boss_kill_heal   = 14'd1605;
+          stats.fountain_heal_ps = 14'd440;
+          stats.medpack_heal     = 14'd528;
+          stats.boss_kill_heal   = 14'd660;
         end
         4'd14: begin
-          stats.max_hp           = 14'd6730;
-          stats.hp_regen_ps      = 8'd44;
-          stats.aa_dmg           = 12'd123;
-          stats.lmb_dmg          = 12'd804;
+          stats.max_hp           = 14'd4600;
+          stats.hp_regen_ps      = 8'd18;
+          stats.aa_dmg           = 12'd420;
+          stats.lmb_dmg          = 12'd1504;
           stats.lmb_cd_ticks     = 12'd72;
-          stats.rmb_dmg          = 12'd1005;
+          stats.rmb_dmg          = 12'd1156;
           stats.rmb_cd_ticks     = 12'd630;
-          stats.fountain_heal_ps = 14'd1009;
-          stats.medpack_heal     = 14'd1211;
-          stats.boss_kill_heal   = 14'd1682;
+          stats.fountain_heal_ps = 14'd460;
+          stats.medpack_heal     = 14'd552;
+          stats.boss_kill_heal   = 14'd690;
         end
         4'd15: begin
-          stats.max_hp           = 14'd7040;
-          stats.hp_regen_ps      = 8'd46;
-          stats.aa_dmg           = 12'd129;
-          stats.lmb_dmg          = 12'd842;
-          stats.lmb_cd_ticks     = 12'd72;  // 1.2s
-          stats.rmb_dmg          = 12'd1050;
-          stats.rmb_cd_ticks     = 12'd540; // 9.0s
-          stats.fountain_heal_ps = 14'd1056;
-          stats.medpack_heal     = 14'd1267;
-          stats.boss_kill_heal   = 14'd1760;
+          stats.max_hp           = 14'd4800;
+          stats.hp_regen_ps      = 8'd19;
+          stats.aa_dmg           = 12'd440;
+          stats.lmb_dmg          = 12'd1572;
+          stats.lmb_cd_ticks     = 12'd72;
+          stats.rmb_dmg          = 12'd1208;
+          stats.rmb_cd_ticks     = 12'd540;
+          stats.fountain_heal_ps = 14'd480;
+          stats.medpack_heal     = 14'd576;
+          stats.boss_kill_heal   = 14'd720;
         end
         default: begin
-          stats.max_hp           = 14'd2700;
-          stats.hp_regen_ps      = 8'd18;
-          stats.aa_dmg           = 12'd45;
-          stats.lmb_dmg          = 12'd310;
+          stats.max_hp           = 14'd2000;
+          stats.hp_regen_ps      = 8'd5;
+          stats.aa_dmg           = 12'd160;
+          stats.lmb_dmg          = 12'd620;
           stats.lmb_cd_ticks     = 12'd108;
-          stats.rmb_dmg          = 12'd420;
+          stats.rmb_dmg          = 12'd480;
           stats.rmb_cd_ticks     = 12'd840;
-          stats.fountain_heal_ps = 14'd405;
-          stats.medpack_heal     = 14'd486;
-          stats.boss_kill_heal   = 14'd675;
+          stats.fountain_heal_ps = 14'd200;
+          stats.medpack_heal     = 14'd240;
+          stats.boss_kill_heal   = 14'd300;
         end
       endcase
     end

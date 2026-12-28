@@ -38,6 +38,17 @@ module input_controller #(
   logic [8:0]        cursor_y;
   logic              mouse_l, mouse_r, mouse_m;
   logic              reload_req, sw_all_up;
+  logic              btn_c_s1, btn_c_s2;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      btn_c_s1 <= 1'b0;
+      btn_c_s2 <= 1'b0;
+    end else begin
+      btn_c_s1 <= btn_c;
+      btn_c_s2 <= btn_c_s1;
+    end
+  end
 
   jstk2_spi_master u_jstk2 (
     .clk              (clk),
@@ -98,6 +109,7 @@ module input_controller #(
     p_in.mouse_m    = mouse_m;
     p_in.reload_req = reload_req;
     p_in.sw_all_up  = sw_all_up;
+    p_in.cover_btn  = btn_c_s2;
   end
 
 endmodule : input_controller

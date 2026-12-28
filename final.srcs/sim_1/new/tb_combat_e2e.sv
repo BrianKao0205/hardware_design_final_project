@@ -147,10 +147,10 @@ module tb_combat_e2e;
       errs++;
     end
 
-    // Wang casts MMB 停機 (120 px radius)
-    p1_in.mouse_m = 1'b1;
+    // Wang casts Pmod Challenger Skill 停機 (120 px radius)
+    p1_in.trigger_aa = 1'b1;
     step_frames(1);
-    p1_in.mouse_m = 1'b0;
+    p1_in.trigger_aa = 1'b0;
     step_frames(1);
     if (!state_pkt.heroes[1].stunned || !state_pkt.heroes[1].blinded) begin
       $display("[FAIL] Wang MMB did not stun+blind Yang (stun=%0b blind=%0b)",
@@ -173,9 +173,9 @@ module tb_combat_e2e;
     u_eng.heroes[1].y_fp = px_to_fp(12'd768);
     u_eng.heroes[1].hp   = 14'd100; // Low HP for 1-hit kill
 
-    p1_in.trigger_aa = 1'b1;
+    p1_in.mouse_m = 1'b1;
     step_frames(1);
-    p1_in.trigger_aa = 1'b0;
+    p1_in.mouse_m = 1'b0;
     step_frames(2);
 
     if (state_pkt.heroes[1].alive !== 1'b0 || state_pkt.heroes[0].level < 4'd2) begin
@@ -184,9 +184,9 @@ module tb_combat_e2e;
       errs++;
     end
 
-    // Wait 305 frames (Lv.1 respawn = 5s = 300 ticks) -> Yang must respawn at full HP!
+    // Wait 305 frames (Lv.1 respawn = 5s = 300 ticks) -> Yang must respawn at full HP (2000)!
     step_frames(305);
-    if (state_pkt.heroes[1].alive !== 1'b1 || state_pkt.heroes[1].hp !== 14'd2700) begin
+    if (state_pkt.heroes[1].alive !== 1'b1 || state_pkt.heroes[1].hp !== 14'd2000) begin
       $display("[FAIL] Yang did not respawn cleanly (alive=%0b hp=%0d)",
                state_pkt.heroes[1].alive, state_pkt.heroes[1].hp);
       errs++;
@@ -203,9 +203,9 @@ module tb_combat_e2e;
     u_eng.heroes[0].hp    = 14'd1500;
     u_eng.heroes[0].aa_cd = 12'd0;
 
-    p1_in.trigger_aa = 1'b1;
+    p1_in.mouse_m = 1'b1;
     step_frames(1);
-    p1_in.trigger_aa = 1'b0;
+    p1_in.mouse_m = 1'b0;
     step_frames(2);
 
     if (state_pkt.boss.alive !== 1'b0 || !state_pkt.vanguard.active ||
@@ -224,10 +224,12 @@ module tb_combat_e2e;
     u_eng.towers[2].atk_cd     = 12'd0;
     u_eng.towers[2].aggro_hero = 1'b0;
     // Place Wang right in front of 2P Left Tower (160, 552) at (160, 580)
-    u_eng.heroes[0].x_fp       = px_to_fp(TOWER_X[2]);
-    u_eng.heroes[0].y_fp       = px_to_fp(TOWER_Y[2] + 12'd28);
-    u_eng.heroes[0].hp         = 14'd3000;
-    u_eng.heroes[0].aa_cd      = 12'd0;
+    u_eng.heroes[0].x_fp         = px_to_fp(TOWER_X[2]);
+    u_eng.heroes[0].y_fp         = px_to_fp(TOWER_Y[2] + 12'd28);
+    u_eng.heroes[0].hp           = 14'd2600;
+    u_eng.heroes[0].aa_cd        = 12'd0;
+    u_eng.heroes[0].ammo         = WANG_MAG_SIZE;
+    u_eng.heroes[0].reload_timer = 12'd0;
     // Place 1P Minion behind Wang inside Tower range at (160, 610)
     tb_m_tmp         = '0;
     tb_m_tmp.active  = 1'b1;
@@ -245,23 +247,23 @@ module tb_combat_e2e;
     // Keep Yang nearby under tower too (160, 560)
     u_eng.heroes[1].x_fp       = px_to_fp(TOWER_X[2]);
     u_eng.heroes[1].y_fp       = px_to_fp(TOWER_Y[2] + 12'd8);
-    u_eng.heroes[1].hp         = 14'd2500;
+    u_eng.heroes[1].hp         = 14'd2000;
 
-    // Step 15 frames without Wang hurting Yang: Tower must shoot minion, Wang takes 0 dmg (>=3000)!
+    // Step 15 frames without Wang hurting Yang: Tower must shoot minion, Wang takes 0 dmg (>=2600)!
     step_frames(15);
-    if (state_pkt.heroes[0].hp < 14'd3000 || state_pkt.minions[0].hp >= 12'd800) begin
-      $display("[FAIL] Tower minion-first failed: wang_hp=%0d (exp >=3000) min_hp=%0d (exp <800)",
+    if (state_pkt.heroes[0].hp < 14'd2600 || state_pkt.minions[0].hp >= 12'd800) begin
+      $display("[FAIL] Tower minion-first failed: wang_hp=%0d (exp >=2600) min_hp=%0d (exp <800)",
                state_pkt.heroes[0].hp, state_pkt.minions[0].hp);
       errs++;
     end
 
-    // Now Wang hits Yang with AA inside Tower range -> Tower MUST switch aggro to Wang!
+    // Now Wang hits Yang with AA (MMB) inside Tower range -> Tower MUST switch aggro to Wang!
     u_eng.towers[2].atk_cd = 12'd0;
-    p1_in.trigger_aa = 1'b1;
+    p1_in.mouse_m = 1'b1;
     step_frames(1);
-    p1_in.trigger_aa = 1'b0;
+    p1_in.mouse_m = 1'b0;
     step_frames(15);
-    if (state_pkt.heroes[0].hp >= 14'd3000) begin
+    if (state_pkt.heroes[0].hp >= 14'd2600) begin
       $display("[FAIL] Tower did not switch aggro to Wang after Wang damaged Yang (wang_hp=%0d)",
                state_pkt.heroes[0].hp);
       errs++;
@@ -304,6 +306,172 @@ module tb_combat_e2e;
     step_frames(14); // Let Wang's LMB dash finish before Test 5 AA
 
     // ------------------------------------------------------------------------
+    // Test 4d: Overlap Towers, Skills!=Tower, AA Priority (Hero>Minion>dyy>Tower),
+    //          Yang LMB Sniper Burst, and Wang SW0-7 Reload
+    // ------------------------------------------------------------------------
+    begin
+      hp_t t0_hp0, b_hp0, w_hp0;
+      logic [2:0] w_ammo0;
+      // 1) Wang can walk directly onto living Tower 2 center
+      u_eng.towers[2].alive = 1'b1;
+      u_eng.heroes[0].x_fp  = px_to_fp(TOWER_X[2]);
+      u_eng.heroes[0].y_fp  = px_to_fp(TOWER_Y[2] + 12'd4);
+      u_eng.heroes[0].hp    = 14'd2600;
+      u_eng.heroes[0].ammo  = WANG_MAG_SIZE;
+      u_eng.heroes[0].reload_timer = 12'd0;
+      p1_in.move_dy = -2'sd1;
+      step_frames(2);
+      p1_in.move_dy = 2'sd0;
+      if (state_pkt.heroes[0].y > TOWER_Y[2] + 12'd2) begin
+        $display("[FAIL] Hero blocked by Tower overlap: wang_y=%0d tower_y=%0d",
+                 state_pkt.heroes[0].y, TOWER_Y[2]);
+        errs++;
+      end
+
+      // 2) Wang SW0-7 ammo consumption & reload back to 6
+      w_ammo0 = state_pkt.heroes[0].ammo;
+      u_eng.heroes[0].aa_cd = 12'd0;
+      p1_in.mouse_m = 1'b1;
+      step_frames(1);
+      p1_in.mouse_m = 1'b0;
+      if (state_pkt.heroes[0].ammo !== (w_ammo0 - 3'd1)) begin
+        $display("[FAIL] Wang AA did not consume ammo (%0d -> %0d)", w_ammo0, state_pkt.heroes[0].ammo);
+        errs++;
+      end
+      p1_in.reload_req = 1'b1;
+      step_frames(1);
+      p1_in.reload_req = 1'b0;
+      if (!state_pkt.heroes[0].reloading) begin
+        $display("[FAIL] Wang SW0-7 reload did not start!");
+        errs++;
+      end
+      step_frames(72);
+      if (state_pkt.heroes[0].ammo !== WANG_MAG_SIZE || state_pkt.heroes[0].reloading) begin
+        $display("[FAIL] Wang reload did not restore ammo to 6 (ammo=%0d rel=%0b)",
+                 state_pkt.heroes[0].ammo, state_pkt.heroes[0].reloading);
+        errs++;
+      end
+
+      // 3) Wang AA priority: Minion > Boss (with Boss & Minion both inside 90 px)
+      u_eng.boss.alive      = 1'b1;
+      u_eng.boss.hp         = 14'd4200;
+      b_hp0                 = 14'd4200;
+      u_eng.heroes[0].x_fp  = px_to_fp(BOSS_SPAWN_X - 12'd40);
+      u_eng.heroes[0].y_fp  = px_to_fp(BOSS_SPAWN_Y);
+      u_eng.heroes[0].aa_cd = 12'd0;
+      u_eng.heroes[1].x_fp  = px_to_fp(12'd192);
+      u_eng.heroes[1].y_fp  = px_to_fp(12'd300);
+      tb_m_tmp         = '0;
+      tb_m_tmp.active  = 1'b1;
+      tb_m_tmp.team    = TEAM_2P;
+      tb_m_tmp.lane    = LANE_RIGHT;
+      tb_m_tmp.mtype   = MINION_MELEE;
+      tb_m_tmp.x_fp    = px_to_fp(BOSS_SPAWN_X - 12'd70);
+      tb_m_tmp.y_fp    = px_to_fp(BOSS_SPAWN_Y);
+      tb_m_tmp.hp      = 14'd800;
+      tb_m_tmp.max_hp  = 14'd800;
+      tb_m_tmp.atk_dmg = 12'd10;
+      tb_m_flat = tb_m_tmp;
+      u_eng.minions_ram[2] = tb_m_flat[$bits(minion_state_t)-2:0];
+      u_eng.m_active_r[2]  = 1'b1;
+      step_frames(1); // Allow minion scanner to latch wang_m_found_r
+      p1_in.mouse_m = 1'b1;
+      step_frames(1);
+      p1_in.mouse_m = 1'b0;
+      step_frames(2);
+      if (u_eng.boss.hp !== b_hp0 || state_pkt.minions[2].hp >= 12'd800) begin
+        $display("[FAIL] Wang AA priority Minion>Boss failed: boss_hp=%0d (exp %0d) min_hp=%0d",
+                 u_eng.boss.hp, b_hp0, state_pkt.minions[2].hp);
+        errs++;
+      end
+      u_eng.m_active_r[2] = 1'b0;
+
+      // 4) Yang LMB sniper burst hits Wang for >= 620 dmg at Lv.1
+      u_eng.heroes[0].x_fp   = px_to_fp(12'd512);
+      u_eng.heroes[0].y_fp   = px_to_fp(12'd768);
+      u_eng.heroes[0].hp     = 14'd2600;
+      u_eng.heroes[0].shield = 12'd0;
+      w_hp0                  = 14'd2600;
+      u_eng.heroes[1].x_fp   = px_to_fp(12'd412);
+      u_eng.heroes[1].y_fp   = px_to_fp(12'd768);
+      u_eng.heroes[1].lmb_cd = 12'd0;
+      u_eng.heroes[1].ammo   = YANG_MAG_SIZE;
+      u_eng.heroes[1].reload_timer = 12'd0;
+      // 2P flipped view: East (+X toward Wang) is LEFT on 2P screen (x=180, y=240)
+      p2_in.cursor_x = 10'd180;
+      p2_in.cursor_y = 9'd240;
+      step_frames(1);
+      p2_in.mouse_l = 1'b1;
+      step_frames(1);
+      p2_in.mouse_l = 1'b0;
+      step_frames(45);
+      if ((w_hp0 - u_eng.heroes[0].hp) < 14'd620) begin
+        $display("[FAIL] Yang LMB sniper damage too low: dealt=%0d (exp >=620)",
+                 w_hp0 - u_eng.heroes[0].hp);
+        errs++;
+      end
+
+      // 5) Yang LMB skill shot aimed at Tower 0 MUST NOT damage Tower 0!
+      u_eng.heroes[0].x_fp   = px_to_fp(12'd512);
+      u_eng.heroes[0].y_fp   = px_to_fp(12'd1350);
+      u_eng.towers[0].alive  = 1'b1;
+      u_eng.towers[0].hp     = TOWER_MAX_HP;
+      t0_hp0                 = TOWER_MAX_HP;
+      u_eng.heroes[1].x_fp   = px_to_fp(TOWER_X[0]);
+      u_eng.heroes[1].y_fp   = px_to_fp(TOWER_Y[0] - 12'd90);
+      u_eng.heroes[1].lmb_cd = 12'd0;
+      u_eng.heroes[1].aa_cd  = 12'd0;
+      // In 2P screen (flipped), South (+Y) is UP on 2P screen -> cursor above hero (320, 100)
+      p2_in.cursor_x = 10'd320;
+      p2_in.cursor_y = 9'd100;
+      step_frames(1);
+      p2_in.mouse_l = 1'b1;
+      step_frames(1);
+      p2_in.mouse_l = 1'b0;
+      step_frames(40);
+      if (u_eng.towers[0].hp !== t0_hp0) begin
+        $display("[FAIL] Yang LMB skill damaged Tower 0! hp=%0d (exp %0d)", u_eng.towers[0].hp, t0_hp0);
+        errs++;
+      end
+
+      // 6) Yang AA (MMB) priority Minion>Tower, then clean transition to Tower after minion cleared
+      tb_m_tmp         = '0;
+      tb_m_tmp.active  = 1'b1;
+      tb_m_tmp.team    = TEAM_1P;
+      tb_m_tmp.lane    = LANE_LEFT;
+      tb_m_tmp.mtype   = MINION_MELEE;
+      tb_m_tmp.x_fp    = px_to_fp(TOWER_X[0] + 12'd40);
+      tb_m_tmp.y_fp    = px_to_fp(TOWER_Y[0] - 12'd90);
+      tb_m_tmp.hp      = 14'd800;
+      tb_m_tmp.max_hp  = 14'd800;
+      tb_m_tmp.atk_dmg = 12'd10;
+      tb_m_flat = tb_m_tmp;
+      u_eng.minions_ram[3] = tb_m_flat[$bits(minion_state_t)-2:0];
+      u_eng.m_active_r[3]  = 1'b1;
+      step_frames(1);
+      p2_in.mouse_m = 1'b1;
+      step_frames(1);
+      p2_in.mouse_m = 1'b0;
+      step_frames(15);
+      if (u_eng.towers[0].hp !== t0_hp0 || state_pkt.minions[3].hp >= 12'd800) begin
+        $display("[FAIL] Yang AA priority Minion>Tower failed: t0_hp=%0d (exp %0d) min_hp=%0d",
+                 u_eng.towers[0].hp, t0_hp0, state_pkt.minions[3].hp);
+        errs++;
+      end
+      u_eng.m_active_r[3] = 1'b0;
+      u_eng.heroes[1].aa_cd = 12'd0;
+      step_frames(2);
+      p2_in.mouse_m = 1'b1;
+      step_frames(1);
+      p2_in.mouse_m = 1'b0;
+      step_frames(20);
+      if (u_eng.towers[0].hp >= t0_hp0) begin
+        $display("[FAIL] Yang AA (MMB) did NOT damage Tower 0 after minion cleared! hp=%0d (before %0d)", u_eng.towers[0].hp, t0_hp0);
+        errs++;
+      end
+    end
+
+    // ------------------------------------------------------------------------
     // Test 5: 2P Nexus Destruction -> PHASE_WIN_1P
     // ------------------------------------------------------------------------
     u_eng.towers[2].alive = 1'b0;
@@ -315,9 +483,9 @@ module tb_combat_e2e;
     u_eng.heroes[0].y_fp  = px_to_fp(NEXUS_2P_Y + 12'd40);
     u_eng.heroes[0].aa_cd = 12'd0;
 
-    p1_in.trigger_aa = 1'b1;
+    p1_in.mouse_m = 1'b1;
     step_frames(1);
-    p1_in.trigger_aa = 1'b0;
+    p1_in.mouse_m = 1'b0;
     step_frames(2);
 
     if (state_pkt.phase !== PHASE_WIN_1P) begin

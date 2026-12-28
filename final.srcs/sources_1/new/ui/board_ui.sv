@@ -65,34 +65,23 @@ module board_ui #(
   logic blink_bit;
   assign blink_bit = blink_cnt[23];
 
-  // LED Status Mapping
+  // LED Status Mapping (Unified across 1P Master & 2P Slave: both use SW0-7 6-charge reload)
   always_comb begin
-    led = 16'd0;
-    if (IS_SLAVE_2P) begin
-      // LED0-5: 6-round magazine (排隊理論)
-      led[0]    = (ammo_cnt >= 3'd1);
-      led[1]    = (ammo_cnt >= 3'd2);
-      led[2]    = (ammo_cnt >= 3'd3);
-      led[3]    = (ammo_cnt >= 3'd4);
-      led[4]    = (ammo_cnt >= 3'd5);
-      led[5]    = (ammo_cnt >= 3'd6);
-      led[6]    = reloading ? blink_bit : 1'b0;
-      led[7]    = sw_all_up;
-      led[10:8] = skill_ready_mask;
-      led[11]   = blinded ? blink_bit : 1'b0;
-      led[12]   = boss_alive;
-      led[13]   = mouse_btns[0]; // Live LMB indicator for quick mouse sanity check
-      led[14]   = mute_sw;
-      led[15]   = link_ok;
-    end else begin
-      // Master 1P Status LEDs
-      led[2:0]   = skill_ready_mask;
-      led[3]     = blinded ? blink_bit : 1'b0;
-      led[4]     = boss_alive;
-      led[13:11] = mouse_btns;
-      led[14]    = mute_sw;
-      led[15]    = link_ok;
-    end
+    led       = 16'd0;
+    led[0]    = (ammo_cnt >= 3'd1);
+    led[1]    = (ammo_cnt >= 3'd2);
+    led[2]    = (ammo_cnt >= 3'd3);
+    led[3]    = (ammo_cnt >= 3'd4);
+    led[4]    = (ammo_cnt >= 3'd5);
+    led[5]    = (ammo_cnt >= 3'd6);
+    led[6]    = reloading ? blink_bit : 1'b0;
+    led[7]    = sw_all_up;
+    led[10:8] = skill_ready_mask;
+    led[11]   = blinded ? blink_bit : 1'b0;
+    led[12]   = boss_alive;
+    led[13]   = mouse_btns[0]; // Live LMB indicator for quick mouse sanity check
+    led[14]   = mute_sw;
+    led[15]   = link_ok;
   end
 
   // Multi-channel Hardware BGM + 16-SFX Chiptune Synth (0 BRAM, 0 DSPs!)

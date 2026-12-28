@@ -89,7 +89,7 @@ module tb_stat_lut;
     hero_id = HERO_WANG;
     level   = 4'd0;
     #1;
-    check_eq("Wang Lv.0 clamped max_hp", stats.max_hp, 3400);
+    check_eq("Wang Lv.0 clamped max_hp", stats.max_hp, 2600);
     check_eq("Wang Lv.0 clamped rmb_unlocked", stats.rmb_unlocked, 0);
 
     // 4. Exhaustive Hero 1P (Wang) Lv.1-15 Verification
@@ -99,11 +99,11 @@ module tb_stat_lut;
       level   = lvl[3:0];
       #1;
       d         = lvl - 1;
-      exp_hp    = 3400 + 420 * d;
-      exp_regen = 25 + 3 * d;
-      exp_aa    = 180 + 22 * d;
-      exp_lmb   = 260 + 30 * d;
-      exp_rmb   = 75 + 12 * d;
+      exp_hp    = 2600 + 260 * d;
+      exp_regen = 6 + d;
+      exp_aa    = 240 + 28 * d;
+      exp_lmb   = 380 + 42 * d;
+      exp_rmb   = 120 + 18 * d;
 
       if (lvl < 4)       exp_lmb_cd = 600;
       else if (lvl < 8)  exp_lmb_cd = 552;
@@ -125,12 +125,12 @@ module tb_stat_lut;
       check_eq($sformatf("Wang Lv.%0d rmb_dmg", lvl),              stats.rmb_dmg,              exp_rmb);
       check_eq($sformatf("Wang Lv.%0d rmb_cd_ticks", lvl),         stats.rmb_cd_ticks,         exp_rmb_cd);
       check_eq($sformatf("Wang Lv.%0d mmb_cd_ticks", lvl),         stats.mmb_cd_ticks,         2100);
-      check_eq($sformatf("Wang Lv.%0d wang_pct4_hp", lvl),         stats.wang_pct4_hp,         (exp_hp * 4) / 100);
-      check_eq($sformatf("Wang Lv.%0d wang_shield_hp", lvl),       stats.wang_shield_hp,       (exp_hp * 10) / 100);
+      check_eq($sformatf("Wang Lv.%0d wang_pct4_hp", lvl),         stats.wang_pct4_hp,         (exp_hp * 6) / 100);
+      check_eq($sformatf("Wang Lv.%0d wang_shield_hp", lvl),       stats.wang_shield_hp,       (exp_hp * 8) / 100);
       check_eq($sformatf("Wang Lv.%0d wang_burn_minion_dmg", lvl), stats.wang_burn_minion_dmg, (exp_rmb * 13) / 10);
-      check_eq($sformatf("Wang Lv.%0d fountain_heal_ps", lvl),     stats.fountain_heal_ps,     (exp_hp * 15) / 100);
-      check_eq($sformatf("Wang Lv.%0d medpack_heal", lvl),         stats.medpack_heal,         (exp_hp * 18) / 100);
-      check_eq($sformatf("Wang Lv.%0d boss_kill_heal", lvl),       stats.boss_kill_heal,       (exp_hp * 25) / 100);
+      check_eq($sformatf("Wang Lv.%0d fountain_heal_ps", lvl),     stats.fountain_heal_ps,     (exp_hp * 10) / 100);
+      check_eq($sformatf("Wang Lv.%0d medpack_heal", lvl),         stats.medpack_heal,         (exp_hp * 12) / 100);
+      check_eq($sformatf("Wang Lv.%0d boss_kill_heal", lvl),       stats.boss_kill_heal,       (exp_hp * 15) / 100);
       check_eq($sformatf("Wang Lv.%0d kill_exp_reward", lvl),      stats.kill_exp_reward,      200 + 35 * lvl);
       check_eq($sformatf("Wang Lv.%0d respawn_ticks", lvl),        stats.respawn_ticks,        (4 + lvl) * 60);
 
@@ -145,11 +145,11 @@ module tb_stat_lut;
       level   = lvl[3:0];
       #1;
       d         = lvl - 1;
-      exp_hp    = 2700 + 310 * d;
-      exp_regen = 18 + 2 * d;
-      exp_aa    = 45 + 6 * d;
-      exp_lmb   = 310 + 38 * d;
-      exp_rmb   = 420 + 45 * d;
+      exp_hp    = 2000 + 200 * d;
+      exp_regen = 5 + d;
+      exp_aa    = 160 + 20 * d;
+      exp_lmb   = 620 + 68 * d;
+      exp_rmb   = 480 + 52 * d;
 
       if (lvl < 4)       exp_lmb_cd = 108;
       else if (lvl < 8)  exp_lmb_cd = 96;
@@ -172,9 +172,9 @@ module tb_stat_lut;
       check_eq($sformatf("Yang Lv.%0d mmb_cd_ticks", lvl),     stats.mmb_cd_ticks,     1800);
       check_eq($sformatf("Yang Lv.%0d wang_pct4_hp", lvl),     stats.wang_pct4_hp,     0);
       check_eq($sformatf("Yang Lv.%0d wang_shield_hp", lvl),   stats.wang_shield_hp,   0);
-      check_eq($sformatf("Yang Lv.%0d fountain_heal_ps", lvl), stats.fountain_heal_ps, (exp_hp * 15) / 100);
-      check_eq($sformatf("Yang Lv.%0d medpack_heal", lvl),     stats.medpack_heal,     (exp_hp * 18) / 100);
-      check_eq($sformatf("Yang Lv.%0d boss_kill_heal", lvl),   stats.boss_kill_heal,   (exp_hp * 25) / 100);
+      check_eq($sformatf("Yang Lv.%0d fountain_heal_ps", lvl), stats.fountain_heal_ps, (exp_hp * 10) / 100);
+      check_eq($sformatf("Yang Lv.%0d medpack_heal", lvl),     stats.medpack_heal,     (exp_hp * 12) / 100);
+      check_eq($sformatf("Yang Lv.%0d boss_kill_heal", lvl),   stats.boss_kill_heal,   (exp_hp * 15) / 100);
     end
 
     // 6. Exhaustive entity_stat_lut Verification (0..31 min, all minion types, tower stacks)
