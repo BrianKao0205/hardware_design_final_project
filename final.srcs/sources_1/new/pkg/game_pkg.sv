@@ -364,6 +364,34 @@ package game_pkg;
   localparam px_t     WANG_LMB_WIDTH_PX       = 12'd44;
   localparam int      WANG_LMB_DR_PCT         = 30;
   localparam tick12_t WANG_LMB_STUN_TICKS     = 12'd45;   // 0.75s
+  localparam logic [4:0] WANG_LMB_KB_TICKS    = 5'd9;     // 9 * 10 px/f = 90 px forced hero knockback!
+  localparam logic [2:0] WANG_MIN_KB_TICKS    = 3'd7;     // 7 * 8 px/f = 56 px forced minion knockback!
+  localparam logic [3:0] WANG_VANG_KB_TICKS   = 4'd6;     // 6 * 6 px/f = 36 px forced vanguard knockback!
+
+  // --- Vision & Fog of War Radii (16 px cell = 1 tile on 64x96 minimap/fog grid) ---
+  localparam px_t     VISION_HERO_PX          = 12'd144;  // 9 cells (matches ~140px skill ring)
+  localparam px_t     VISION_TOWER_PX         = 12'd144;  // 9 cells
+  localparam px_t     VISION_NEXUS_PX         = 12'd160;  // 10 cells
+  localparam px_t     VISION_VANG_PX          = 12'd112;  // 7 cells
+  localparam px_t     VISION_MIN_MELEE_PX     = 12'd80;   // 5 cells
+  localparam px_t     VISION_MIN_RNG_PX       = 12'd96;   // 6 cells
+  localparam px_t     VISION_MIN_CAN_PX       = 12'd112;  // 7 cells
+  localparam tick12_t HERO_REVEAL_TICKS       = 12'd90;   // 1.5s reveal when attacking from fog/bush
+
+  // Map 8-way joystick movement vector directly to exact 32-direction angle (0 = East)
+  function automatic logic [4:0] move_to_dir32(input logic signed [1:0] dx, input logic signed [1:0] dy);
+    case ({dy, dx})
+      { 2'sd0,  2'sd1}: return 5'd0;  // E
+      { 2'sd1,  2'sd1}: return 5'd4;  // SE
+      { 2'sd1,  2'sd0}: return 5'd8;  // S
+      { 2'sd1, -2'sd1}: return 5'd12; // SW
+      { 2'sd0, -2'sd1}: return 5'd16; // W
+      {-2'sd1, -2'sd1}: return 5'd20; // NW
+      {-2'sd1,  2'sd0}: return 5'd24; // N
+      {-2'sd1,  2'sd1}: return 5'd28; // NE
+      default:          return 5'd24;
+    endcase
+  endfunction
 
   localparam tick12_t WANG_RMB_SHIELD_TICKS   = 12'd150;  // 2.5s
   localparam px_t     WANG_RMB_RADIUS_PX      = 12'd85;
@@ -374,7 +402,7 @@ package game_pkg;
   localparam px_t     WANG_MMB_RADIUS_PX      = 12'd120;
   localparam tick12_t WANG_MMB_STUN_TICKS     = 12'd36;   // 0.6s
   localparam tick12_t WANG_MMB_BLIND_TICKS    = 12'd180;  // 3.0s
-  localparam px_t     WANG_MMB_VISION_PX      = 12'd90;
+  localparam px_t     WANG_MMB_VISION_PX      = 12'd56;
 
   // --- 05 2P Hero: 楊舜仁 (Yang Shun-Jen) ---
   localparam fp_px_t  YANG_SPD_FP             = 16'd48;   // 3.0 px/f
