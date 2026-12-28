@@ -29,11 +29,23 @@ module state_buffer (
 );
   import game_pkg::*;
 
+  // Local timed reset-release synchronizer (eliminates recovery/removal skew)
+  (* ASYNC_REG = "TRUE" *) logic loc_rst1, loc_rst2;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      loc_rst1 <= 1'b0;
+      loc_rst2 <= 1'b0;
+    end else begin
+      loc_rst1 <= 1'b1;
+      loc_rst2 <= loc_rst1;
+    end
+  end
+
   game_state_pkt_t staging_buf;
   logic            staging_dirty;
 
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
+  always_ff @(posedge clk or negedge loc_rst2) begin
+    if (!loc_rst2) begin
       staging_buf   <= '0;
       staging_dirty <= 1'b0;
       display_state <= '0;
@@ -47,12 +59,13 @@ module state_buffer (
       display_state.heroes[1].level    <= 4'd1;
       display_state.heroes[1].ammo     <= YANG_MAG_SIZE;
     end else begin
-      if (rx_state_valid) begin
+      if (rx_state_valid && vga_frame_start) begin
+        display_state <= rx_state_pkt;
+        staging_dirty <= 1'b0;
+      end else if (rx_state_valid) begin
         staging_buf   <= rx_state_pkt;
         staging_dirty <= 1'b1;
-      end
-
-      if (vga_frame_start && staging_dirty) begin
+      end else if (vga_frame_start && staging_dirty) begin
         display_state <= staging_buf;
         staging_dirty <= 1'b0;
       end

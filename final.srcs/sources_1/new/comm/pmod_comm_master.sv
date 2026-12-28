@@ -8,7 +8,7 @@
 `timescale 1ns / 1ps
 
 module pmod_comm_master #(
-  parameter int unsigned CLKS_PER_BIT = 100 // 1 Mbps @ 100 MHz
+  parameter int unsigned CLKS_PER_BIT = game_pkg::PMOD_CLKS_PER_BIT // 250 kbps @ 100 MHz
 )(
   input  logic                      clk,
   input  logic                      rst_n,
@@ -22,7 +22,19 @@ module pmod_comm_master #(
 );
   import game_pkg::*;
 
-  // TX Path: 301-byte game_state_pkt_t MSB-first shift register + live XOR
+  // Local timed reset-release synchronizer (eliminates recovery/removal skew)
+  (* ASYNC_REG = "TRUE" *) logic loc_rst1, loc_rst2;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      loc_rst1 <= 1'b0;
+      loc_rst2 <= 1'b0;
+    end else begin
+      loc_rst1 <= 1'b1;
+      loc_rst2 <= loc_rst1;
+    end
+  end
+
+  // TX Path: 238-byte game_state_pkt_t MSB-first shift register + live XOR
   logic [STATE_PKT_BITS-1:0] tx_shreg;
   logic [8:0]                tx_byte_cnt;
   logic [7:0]                tx_xor;
@@ -35,7 +47,7 @@ module pmod_comm_master #(
 
   uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_tx (
     .clk      (clk),
-    .rst_n    (rst_n),
+    .rst_n    (loc_rst2),
     .tx_valid (uart_tx_valid),
     .tx_data  (uart_tx_data),
     .tx_ready (uart_tx_ready),
@@ -44,8 +56,8 @@ module pmod_comm_master #(
 
   assign tx_busy = tx_active;
 
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
+  always_ff @(posedge clk or negedge loc_rst2) begin
+    if (!loc_rst2) begin
       tx_shreg      <= '0;
       tx_byte_cnt   <= 9'd0;
       tx_xor        <= 8'h00;
@@ -85,7 +97,7 @@ module pmod_comm_master #(
 
   uart_rx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_rx (
     .clk      (clk),
-    .rst_n    (rst_n),
+    .rst_n    (loc_rst2),
     .rx_pin   (pmod_rx),
     .rx_valid (uart_rx_valid),
     .rx_data  (uart_rx_data)
@@ -102,8 +114,8 @@ module pmod_comm_master #(
 
   assign rx_pkt_cand = {rx_shreg[INPUT_PKT_BITS-9:0], uart_rx_data};
 
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
+  always_ff @(posedge clk or negedge loc_rst2) begin
+    if (!loc_rst2) begin
       rx_shreg          <= '0;
       rx_byte_cnt       <= 3'd0;
       rx_xor            <= 8'h00;
@@ -114,12 +126,18 @@ module pmod_comm_master #(
       p2_link_ok        <= 1'b0;
       link_wdog         <= 24'd0;
     end else begin
-      if (link_wdog < 24'd10_000_000) begin
+      if (link_wdog < 24'd15_000_000) begin
         link_wdog <= link_wdog + 24'd1;
       end else begin
-        p2_link_ok       <= 1'b0;
-        p2_input.move_dx <= 2'sd0;
-        p2_input.move_dy <= 2'sd0;
+        p2_link_ok          <= 1'b0;
+        p2_input.move_dx    <= 2'sd0;
+        p2_input.move_dy    <= 2'sd0;
+        p2_input.trigger_aa <= 1'b0;
+        p2_input.mouse_l    <= 1'b0;
+        p2_input.mouse_r    <= 1'b0;
+        p2_input.mouse_m    <= 1'b0;
+        p2_input.reload_req <= 1'b0;
+        p2_input.sw_all_up  <= 1'b0;
       end
 
       if (uart_rx_valid) begin

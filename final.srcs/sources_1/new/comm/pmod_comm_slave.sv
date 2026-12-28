@@ -8,7 +8,7 @@
 `timescale 1ns / 1ps
 
 module pmod_comm_slave #(
-  parameter int unsigned CLKS_PER_BIT = 100 // 1 Mbps @ 100 MHz
+  parameter int unsigned CLKS_PER_BIT = game_pkg::PMOD_CLKS_PER_BIT // 250 kbps @ 100 MHz
 )(
   input  logic                      clk,
   input  logic                      rst_n,
@@ -21,6 +21,18 @@ module pmod_comm_slave #(
   input  logic                      pmod_rx
 );
   import game_pkg::*;
+
+  // Local timed reset-release synchronizer (eliminates recovery/removal skew)
+  (* ASYNC_REG = "TRUE" *) logic loc_rst1, loc_rst2;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      loc_rst1 <= 1'b0;
+      loc_rst2 <= 1'b0;
+    end else begin
+      loc_rst1 <= 1'b1;
+      loc_rst2 <= loc_rst1;
+    end
+  end
 
   // TX Path: 7-byte input_pkt_t MSB-first shift register + live XOR
   logic [INPUT_PKT_BITS-1:0] tx_shreg;
@@ -53,15 +65,15 @@ module pmod_comm_slave #(
 
   uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_tx (
     .clk      (clk),
-    .rst_n    (rst_n),
+    .rst_n    (loc_rst2),
     .tx_valid (uart_tx_valid),
     .tx_data  (uart_tx_data),
     .tx_ready (uart_tx_ready),
     .tx_pin   (pmod_tx)
   );
 
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
+  always_ff @(posedge clk or negedge loc_rst2) begin
+    if (!loc_rst2) begin
       tx_shreg      <= '0;
       tx_byte_cnt   <= 3'd0;
       tx_seq        <= 4'd0;
@@ -102,7 +114,7 @@ module pmod_comm_slave #(
 
   uart_rx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_rx (
     .clk      (clk),
-    .rst_n    (rst_n),
+    .rst_n    (loc_rst2),
     .rx_pin   (pmod_rx),
     .rx_valid (uart_rx_valid),
     .rx_data  (uart_rx_data)
@@ -116,8 +128,8 @@ module pmod_comm_slave #(
   logic [15:0]               rx_idle_cnt;
   logic [23:0]               link_wdog;
 
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
+  always_ff @(posedge clk or negedge loc_rst2) begin
+    if (!loc_rst2) begin
       rx_shreg       <= '0;
       rx_byte_cnt    <= 9'd0;
       rx_xor         <= 8'h00;
@@ -129,7 +141,7 @@ module pmod_comm_slave #(
     end else begin
       state_valid <= 1'b0;
 
-      if (link_wdog < 24'd10_000_000) begin
+      if (link_wdog < 24'd15_000_000) begin
         link_wdog <= link_wdog + 24'd1;
       end else begin
         master_link_ok <= 1'b0;

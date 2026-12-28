@@ -47,25 +47,40 @@ module top_master (
   logic            state_pkt_ready;
   logic            sfx_atk, sfx_skl, sfx_kill;
   player_input_t   p1_in, p1_in_eng, p2_in;
-  logic sw_rst_sync1, sw_rst_sync2, sw_rst_n;
-  logic rst_sync1, rst_sync2, rst_n;
-  logic btnc_sync1, btnc_sync2;
-  logic game_over_r, mmb_prev_r, mmb_suppress_r;
+  logic sw14_s1 = 1'b1, sw14_s2 = 1'b1;
+  logic [15:0] por_cnt = 16'd0;
+  logic sw_rst_sync1 = 1'b0, sw_rst_sync2 = 1'b0, sw_rst_n;
+  logic rst_sync1 = 1'b0, rst_sync2 = 1'b0, rst_n;
+  logic btnc_sync1 = 1'b0, btnc_sync2 = 1'b0;
+  logic game_over_r = 1'b0, mmb_prev_r = 1'b0, mmb_suppress_r = 1'b0;
   logic mmb_restart_pulse;
 
   assign mmb_restart_pulse = p1_in.mouse_m && !mmb_prev_r && game_over_r;
 
+  // 655 us Power-On + SW14 Reset Stretcher/Debouncer
   always_ff @(posedge clk) begin
-    sw_rst_sync1 <= ~sw[14];
-    sw_rst_sync2 <= sw_rst_sync1;
+    sw14_s1 <= sw[14];
+    sw14_s2 <= sw14_s1;
+    if (sw14_s2) begin
+      por_cnt      <= 16'd0;
+      sw_rst_sync1 <= 1'b0;
+      sw_rst_sync2 <= 1'b0;
+    end else if (por_cnt != 16'hFFFF) begin
+      por_cnt      <= por_cnt + 16'd1;
+      sw_rst_sync1 <= 1'b0;
+      sw_rst_sync2 <= 1'b0;
+    end else begin
+      sw_rst_sync1 <= 1'b1;
+      sw_rst_sync2 <= sw_rst_sync1;
+    end
     btnc_sync1   <= btnC;
     btnc_sync2   <= btnc_sync1;
     game_over_r  <= (state_pkt.phase == PHASE_WIN_1P || state_pkt.phase == PHASE_WIN_2P);
     mmb_prev_r   <= p1_in.mouse_m;
-    if (!sw_rst_sync2)         mmb_suppress_r <= 1'b0;
+    if (!sw_rst_sync2)          mmb_suppress_r <= 1'b0;
     else if (mmb_restart_pulse) mmb_suppress_r <= 1'b1;
     else if (!p1_in.mouse_m)    mmb_suppress_r <= 1'b0;
-    rst_sync1    <= ~sw[14] && ~mmb_restart_pulse;
+    rst_sync1    <= (por_cnt == 16'hFFFF) && ~mmb_restart_pulse;
     rst_sync2    <= rst_sync1;
   end
   assign sw_rst_n = sw_rst_sync2;
@@ -131,7 +146,7 @@ module top_master (
 
   // 4. Master Pmod Comm (TX: 301B Game State @ 60 Hz, RX: 7B 2P Input)
   logic p2_link_ok;
-  pmod_comm_master #(.CLKS_PER_BIT(100)) u_comm_master (
+  pmod_comm_master #(.CLKS_PER_BIT(PMOD_CLKS_PER_BIT)) u_comm_master (
     .clk              (clk),
     .rst_n            (rst_n),
     .send_state_pulse (state_pkt_ready),
