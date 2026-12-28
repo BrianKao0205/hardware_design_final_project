@@ -85,6 +85,32 @@ module tb_pmod_comm;
 
   int errs = 0;
 
+  task automatic send_bogus_byte_m2s(input logic [7:0] b);
+    force master_to_slave_wire = 1'b0; // start bit
+    repeat (8) @(posedge clk);
+    for (int i = 0; i < 8; i++) begin
+      if (b[i]) force master_to_slave_wire = 1'b1;
+      else      force master_to_slave_wire = 1'b0;
+      repeat (8) @(posedge clk);
+    end
+    force master_to_slave_wire = 1'b1; // stop bit
+    repeat (8) @(posedge clk);
+    release master_to_slave_wire;
+  endtask
+
+  task automatic send_bogus_byte_s2m(input logic [7:0] b);
+    force slave_to_master_wire = 1'b0; // start bit
+    repeat (8) @(posedge clk);
+    for (int i = 0; i < 8; i++) begin
+      if (b[i]) force slave_to_master_wire = 1'b1;
+      else      force slave_to_master_wire = 1'b0;
+      repeat (8) @(posedge clk);
+    end
+    force slave_to_master_wire = 1'b1; // stop bit
+    repeat (8) @(posedge clk);
+    release slave_to_master_wire;
+  endtask
+
   initial begin
     send_state_pulse = 1'b0;
     send_input_pulse = 1'b0;
@@ -95,6 +121,13 @@ module tb_pmod_comm;
     repeat (5) @(posedge clk);
     rst_n = 1'b1;
     repeat (5) @(posedge clk);
+
+    // 0. Check default Slave power-on cover screen state (before any Master packet)
+    if (display_state.phase !== PHASE_WAIT || display_state.boss.respawn_sec !== 7'd127) begin
+      $display("[FAIL] Default state_buffer cover screen mismatch: phase=%0d respawn_sec=%0d",
+               display_state.phase, display_state.boss.respawn_sec);
+      errs++;
+    end
 
     // 1. Test Slave -> Master 7-byte 2P Input Packet
     slave_tx_p2_in.move_dx    = -2'sd1;
@@ -132,8 +165,19 @@ module tb_pmod_comm;
     send_input_pulse = 1'b0;
     send_state_pulse = 1'b0;
 
-    // Wait for full 301-byte state packet reception (301 * 10 bits * 8 clks ≈ 24,080 clks)
-    wait (slave_rx_valid == 1'b1);
+    // Wait for full state packet reception (with timeout)
+    begin
+      int tmo;
+      tmo = 0;
+      while (!slave_rx_valid && tmo < 40000) begin
+        @(posedge clk);
+        tmo++;
+      end
+      if (!slave_rx_valid) begin
+        $display("[FAIL] Timeout waiting for initial slave_rx_valid!");
+        errs++;
+      end
+    end
     repeat (5) @(posedge clk);
 
     // Commit to display buffer at VSync
@@ -150,7 +194,7 @@ module tb_pmod_comm;
       errs++;
     end
 
-    // Check Slave received 301B state & State Buffer extracted fields + merged local cursor
+    // Check Slave received state & State Buffer extracted fields + merged local cursor
     if (!master_link_ok || display_state.frame_seq !== 8'h3C || display_state.game_sec !== 12'd125 ||
         p2_hp !== 14'd3940 || p2_ammo !== 3'd4 || !p2_blinded ||
         display_state.boss.hp !== 14'd5000 || display_state.minions[7].y !== 12'd800 ||
@@ -159,8 +203,76 @@ module tb_pmod_comm;
       errs++;
     end
 
+    // 3. Inject bogus false-sync bytes (0x5A to Slave, 0xA5 to Master), wait > RX_IDLE_CLKS (320 clks),
+    //    and verify BOTH framers auto-resync to byte 0 and recover on the very first real packet!
+    fork
+      send_bogus_byte_m2s(PKT_SYNC_STATE);
+      send_bogus_byte_s2m(PKT_SYNC_INPUT);
+    join
+    repeat (20) @(posedge clk);
+    if (u_slave.rx_byte_cnt !== 9'd1 || u_master.rx_byte_cnt !== 3'd1) begin
+      $display("[FAIL] Bogus sync bytes did not enter framing state: slave_cnt=%0d master_cnt=%0d",
+               u_slave.rx_byte_cnt, u_master.rx_byte_cnt);
+      errs++;
+    end
+
+    repeat (360) @(posedge clk); // > CLKS_PER_BIT * 40 = 320 clks
+    if (u_slave.rx_byte_cnt !== 9'd0 || u_master.rx_byte_cnt !== 3'd0) begin
+      $display("[FAIL] Idle timeout did not reset rx_byte_cnt: slave_cnt=%0d master_cnt=%0d",
+               u_slave.rx_byte_cnt, u_master.rx_byte_cnt);
+      errs++;
+    end
+
+    // Send real packet with 2P SKIP button click coordinates (560, 450)
+    slave_tx_p2_in           = '0;
+    slave_tx_p2_in.cursor_x  = 10'd560;
+    slave_tx_p2_in.cursor_y  = 9'd450;
+    slave_tx_p2_in.mouse_l   = 1'b1;
+    master_tx_state.frame_seq = 8'h7E;
+    master_tx_state.phase     = PHASE_WAIT;
+    master_tx_state.game_sec  = 12'd120;
+
+    @(posedge clk);
+    send_input_pulse = 1'b1;
+    send_state_pulse = 1'b1;
+    @(posedge clk);
+    send_input_pulse = 1'b0;
+    send_state_pulse = 1'b0;
+
+    begin
+      int tmo;
+      tmo = 0;
+      while (!slave_rx_valid && tmo < 40000) begin
+        @(posedge clk);
+        tmo++;
+      end
+      if (!slave_rx_valid) begin
+        $display("[FAIL] Timeout waiting for post-recovery slave_rx_valid!");
+        errs++;
+      end
+    end
+    repeat (5) @(posedge clk);
+
+    vga_frame_start = 1'b1;
+    @(posedge clk);
+    vga_frame_start = 1'b0;
+    @(posedge clk);
+
+    if (display_state.frame_seq !== 8'h7E || display_state.phase !== PHASE_WAIT ||
+        display_state.game_sec !== 12'd120) begin
+      $display("[FAIL] Slave failed to recover cleanly on first packet after idle timeout!");
+      errs++;
+    end
+
+    if (master_rx_p2_in.cursor_x !== 10'd560 || master_rx_p2_in.cursor_y !== 9'd450 ||
+        !master_rx_p2_in.mouse_l) begin
+      $display("[FAIL] Master failed to receive 2P SKIP click after idle timeout! cx=%0d cy=%0d ml=%0b",
+               master_rx_p2_in.cursor_x, master_rx_p2_in.cursor_y, master_rx_p2_in.mouse_l);
+      errs++;
+    end
+
     if (errs == 0)
-      $display("[PASS] tb_pmod_comm: Full-duplex %0dB Input & %0dB State + StateBuffer verified (0 errors)!", INPUT_PKT_BYTES, STATE_PKT_BYTES);
+      $display("[PASS] tb_pmod_comm: Cover default, full-duplex %0dB/%0dB, idle-timeout resync & 2P SKIP click verified (0 errors)!", INPUT_PKT_BYTES, STATE_PKT_BYTES);
     else
       $fatal(1, "tb_pmod_comm failed with %0d errors", errs);
 
