@@ -88,16 +88,21 @@ module tb_game_engine;
       errs++;
     end
 
-    // 3. Direction-Only Skill Cast + Yang LMB (0.45s = 27 ticks charge -> ammo 6->5)
+    // 3. Hold-to-Aim / Release-to-Cast + Yang LMB (0.45s = 27 ticks charge -> ammo 6->5)
     //    Cursor INSIDE the 112 px ring (dx=30, dy=0 -> screen 350, 198): MUST still cast in East direction!
     p2_in.cursor_x = 10'd350;
     p2_in.cursor_y = 9'd198;
     step_frames(1);
     p2_in.mouse_l = 1'b1;
     step_frames(1);
+    if (state_pkt.heroes[1].anim_state === ANIM_LMB_CHARGE) begin
+      $display("[FAIL] Yang entered ANIM_LMB_CHARGE while LMB still held (must wait for release!)");
+      errs++;
+    end
     p2_in.mouse_l = 1'b0;
+    step_frames(1);
     if (state_pkt.heroes[1].anim_state !== ANIM_LMB_CHARGE) begin
-      $display("[FAIL] Yang did not enter ANIM_LMB_CHARGE from inside aim ring (got %0d)", state_pkt.heroes[1].anim_state);
+      $display("[FAIL] Yang did not enter ANIM_LMB_CHARGE on LMB release (got %0d)", state_pkt.heroes[1].anim_state);
       errs++;
     end
     step_frames(27);
@@ -130,7 +135,7 @@ module tb_game_engine;
     p1_in.mouse_l = 1'b1;
     step_frames(1);
     p1_in.mouse_l = 1'b0;
-    step_frames(20);
+    step_frames(21);
     if (state_pkt.heroes[0].x >= x_before || state_pkt.heroes[0].skill_ready_mask[0] !== 1'b0) begin
       $display("[FAIL] Wang LMB dash did not move West or set CD (x %0d->%0d, ready=%0b)",
                x_before, state_pkt.heroes[0].x, state_pkt.heroes[0].skill_ready_mask[0]);

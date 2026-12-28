@@ -55,6 +55,8 @@ module hero_fsm_wang (
   logic        dash_hit_boss_r;
   logic        dash_hit_vang_r;
   logic [4:0]  burn_subcnt_r; // 0..29 (0.5s period)
+  logic        ml_prev_r, mr_prev_r, mm_prev_r;
+  logic        lmb_armed_r;
 
   px_t         wx, wy, yx, yy, bx, by, vx, vy;
   px_t         chk_tx, chk_ty, chk_r;
@@ -118,6 +120,10 @@ module hero_fsm_wang (
       dash_hit_boss_r     <= 1'b0;
       dash_hit_vang_r     <= 1'b0;
       burn_subcnt_r       <= 5'd0;
+      ml_prev_r           <= 1'b0;
+      mr_prev_r           <= 1'b0;
+      mm_prev_r           <= 1'b0;
+      lmb_armed_r         <= 1'b0;
       dash_start_pulse    <= 1'b0;
       rmb_shield_pulse    <= 1'b0;
       rmb_burn_tick_pulse <= 1'b0;
@@ -155,13 +161,28 @@ module hero_fsm_wang (
       end
 
       if (step_en) begin
+        logic ml_rise, ml_fall, mr_rise, mm_rise;
+        ml_rise =  p1_in.mouse_l && !ml_prev_r;
+        ml_fall = !p1_in.mouse_l &&  ml_prev_r;
+        mr_rise =  p1_in.mouse_r && !mr_prev_r;
+        mm_rise =  p1_in.mouse_m && !mm_prev_r;
+        ml_prev_r <= p1_in.mouse_l;
+        mr_prev_r <= p1_in.mouse_r;
+        mm_prev_r <= p1_in.mouse_m;
+
         next_aa_hit_cnt <= wang.aa_hit_cnt;
 
         if (!wang.alive) begin
           dash_busy_r   <= 1'b0;
           dash_ticks_r  <= 5'd0;
           burn_subcnt_r <= 5'd0;
+          lmb_armed_r   <= 1'b0;
         end else begin
+          if (wang.stun_timer > 12'd0 || wang.lmb_cd > 12'd0)
+            lmb_armed_r <= 1'b0;
+          else if (!dash_busy_r && ml_rise)
+            lmb_armed_r <= 1'b1;
+
           // ------------------------------------------------------------------
           // 1. Active Burn Aura 0.5s periodic pulse (計算機解構)
           // ------------------------------------------------------------------
@@ -222,10 +243,14 @@ module hero_fsm_wang (
             end
           end else if (wang.stun_timer == 12'd0) begin
             // ----------------------------------------------------------------
-            // 3. New Skill Casts & Auto-Attack (Immediate Press-to-Cast)
+            // 3. New Skill Casts & Auto-Attack
+            //    LMB 匯流排衝撞: Hold-to-Aim, Release-to-Dash!
+            //    RMB/MMB: Self-centered instant press-to-cast
+            //    AA: Auto-aim melee (no manual aim arrow)
             // ----------------------------------------------------------------
-            if (p1_in.mouse_m && wang.mmb_cd == 12'd0) begin
+            if (mm_rise && wang.mmb_cd == 12'd0) begin
               // MMB: 停機 (120 px stun 0.6s + blind 3.0s + EMP wave)
+              lmb_armed_r         <= 1'b0;
               set_mmb_cd          <= 1'b1;
               mmb_emp_pulse       <= 1'b1;
               reveal_pulse        <= 1'b1;
@@ -251,8 +276,9 @@ module hero_fsm_wang (
                 evt_out.blind_ticks       <= WANG_MMB_BLIND_TICKS;
                 evt_out.interrupt_channel <= 1'b1;
               end
-            end else if (p1_in.mouse_r && wang_stats.rmb_unlocked && wang.rmb_cd == 12'd0) begin
+            end else if (mr_rise && wang_stats.rmb_unlocked && wang.rmb_cd == 12'd0) begin
               // RMB: 計算機解構 (10% max HP shield 2.5s + 85 px burn 4.5s)
+              lmb_armed_r         <= 1'b0;
               set_rmb_cd          <= 1'b1;
               rmb_shield_pulse    <= 1'b1;
               rmb_burn_tick_pulse <= 1'b1;
@@ -268,8 +294,9 @@ module hero_fsm_wang (
               aoe_req.y           <= wy;
               aoe_req.radius_px   <= WANG_RMB_RADIUS_PX[7:0];
               aoe_req.ttl_ticks   <= 12'd30;
-            end else if (p1_in.mouse_l && wang.lmb_cd == 12'd0) begin
-              // LMB: 匯流排衝撞 (direction-only cast! Fixed 20-tick dash + knock-up)
+            end else if (ml_fall && lmb_armed_r && wang.lmb_cd == 12'd0) begin
+              // LMB: 匯流排衝撞 (Release-to-Dash! Fixed 14-tick dash + knockback!)
+              lmb_armed_r         <= 1'b0;
               set_lmb_cd          <= 1'b1;
               dash_start_pulse    <= 1'b1;
               dash_busy_r         <= 1'b1;

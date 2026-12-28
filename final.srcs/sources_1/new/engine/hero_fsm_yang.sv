@@ -42,6 +42,7 @@ module hero_fsm_yang (
   output logic                      charging_out,
   output logic [4:0]                charge_dir_out,
   output logic [4:0]                charge_ticks_out,
+  output logic                      aim_armed_out,
   output game_pkg::proj_spawn_req_t proj_req
 );
   import game_pkg::*;
@@ -49,10 +50,14 @@ module hero_fsm_yang (
   logic       charging_r;
   logic [4:0] charge_ticks_r;
   logic [4:0] charge_dir_r;
+  logic       ml_prev_r, mr_prev_r, mm_prev_r;
+  logic       lmb_armed_r, rmb_armed_r;
+  logic [4:0] last_move_dir32_r;
 
   assign charging_out     = charging_r;
   assign charge_dir_out   = charge_dir_r;
   assign charge_ticks_out = charge_ticks_r;
+  assign aim_armed_out    = lmb_armed_r || rmb_armed_r;
 
   px_t yx, yy;
 
@@ -66,6 +71,12 @@ module hero_fsm_yang (
       charging_r          <= 1'b0;
       charge_ticks_r      <= 5'd0;
       charge_dir_r        <= 5'd8;
+      ml_prev_r           <= 1'b0;
+      mr_prev_r           <= 1'b0;
+      mm_prev_r           <= 1'b0;
+      lmb_armed_r         <= 1'b0;
+      rmb_armed_r         <= 1'b0;
+      last_move_dir32_r   <= 5'd8; // World South = UP on 2P flipped screen
       backhop_pulse       <= 1'b0;
       backhop_dir32       <= 5'd24;
       blink_pulse         <= 1'b0;
@@ -101,11 +112,40 @@ module hero_fsm_yang (
       if (interrupt_pulse) begin
         charging_r     <= 1'b0;
         charge_ticks_r <= 5'd0;
+        lmb_armed_r    <= 1'b0;
+        rmb_armed_r    <= 1'b0;
       end else if (step_en) begin
+        logic ml_rise, ml_fall, mr_rise, mr_fall, mm_rise;
+        ml_rise =  p2_in.mouse_l && !ml_prev_r;
+        ml_fall = !p2_in.mouse_l &&  ml_prev_r;
+        mr_rise =  p2_in.mouse_r && !mr_prev_r;
+        mr_fall = !p2_in.mouse_r &&  mr_prev_r;
+        mm_rise =  p2_in.mouse_m && !mm_prev_r;
+        ml_prev_r <= p2_in.mouse_l;
+        mr_prev_r <= p2_in.mouse_r;
+        mm_prev_r <= p2_in.mouse_m;
+
+        // Track last non-zero movement direction for MMB 舜人 blink!
+        if (yang.alive && (p2_in.move_dx != 2'sd0 || p2_in.move_dy != 2'sd0))
+          last_move_dir32_r <= move_to_dir32(p2_in.move_dx, p2_in.move_dy);
+
         if (!yang.alive || yang.stun_timer > 12'd0) begin
           charging_r     <= 1'b0;
           charge_ticks_r <= 5'd0;
+          lmb_armed_r    <= 1'b0;
+          rmb_armed_r    <= 1'b0;
         end else begin
+          // Arm hold-to-aim skills on rising edge when ready; clear on CD/reload/empty ammo
+          if (yang.lmb_cd > 12'd0 || yang.reload_timer > 12'd0 || yang.ammo == 3'd0 || charging_r)
+            lmb_armed_r <= 1'b0;
+          else if (ml_rise)
+            lmb_armed_r <= 1'b1;
+
+          if (!yang_stats.rmb_unlocked || yang.rmb_cd > 12'd0 || charging_r)
+            rmb_armed_r <= 1'b0;
+          else if (mr_rise)
+            rmb_armed_r <= 1'b1;
+
           // ------------------------------------------------------------------
           // 1. SW0-SW7 Queueing Theory Reload (allowed anytime ammo < 6)
           // ------------------------------------------------------------------
@@ -113,6 +153,7 @@ module hero_fsm_yang (
             start_reload_pulse <= 1'b1;
             charging_r         <= 1'b0;
             charge_ticks_r     <= 5'd0;
+            lmb_armed_r        <= 1'b0;
           end
 
           // ------------------------------------------------------------------
@@ -149,20 +190,27 @@ module hero_fsm_yang (
             end
           end else begin
             // ----------------------------------------------------------------
-            // 3. New Skill Casts & Auto-Attack (Immediate Press-to-Cast)
-            //    AA (trigger_aa): Auto-aims nearest enemy automatically!
+            // 3. New Skill Casts & Auto-Attack
+            //    LMB 新官上任: Hold-to-Aim, Release-to-Charge -> Fire!
+            //    RMB 指數退避: Hold-to-Aim, Release-to-Fire + Backhop!
+            //    MMB 舜人:     Blink in LAST MOVEMENT DIRECTION!
+            //    AA (trigger): Auto-aims nearest enemy (no manual aim arrow)!
             // ----------------------------------------------------------------
-            if (p2_in.mouse_m && yang.mmb_cd == 12'd0) begin
-              // MMB: 舜人 (direction-only cast -> fixed 160 px instant blink)
+            if (mm_rise && yang.mmb_cd == 12'd0) begin
+              // MMB: 舜人 (fixed 160 px instant blink in last_move_dir32_r!)
+              lmb_armed_r         <= 1'b0;
+              rmb_armed_r         <= 1'b0;
               set_mmb_cd          <= 1'b1;
               blink_pulse         <= 1'b1;
-              blink_dir32         <= aim_dir32_in;
+              blink_dir32         <= last_move_dir32_r;
               reveal_pulse        <= 1'b1;
               cancel_rmb_haste    <= 1'b1;
               skill_anim_override <= ANIM_MMB_CAST;
               skill_anim_valid    <= 1'b1;
-            end else if (p2_in.mouse_r && yang_stats.rmb_unlocked && yang.rmb_cd == 12'd0) begin
-              // RMB: 指數退避 (direction-only cast -> fixed shot + 140 px backhop + 30% haste 2.0s)
+            end else if (mr_fall && rmb_armed_r && yang_stats.rmb_unlocked && yang.rmb_cd == 12'd0) begin
+              // RMB: 指數退避 (Release-to-Fire! Shot + 140 px backhop + 30% haste 2.0s)
+              lmb_armed_r         <= 1'b0;
+              rmb_armed_r         <= 1'b0;
               set_rmb_cd          <= 1'b1;
               backhop_pulse       <= 1'b1;
               backhop_dir32       <= aim_dir32_in ^ 5'd16; // Opposite 180 deg direction
@@ -183,9 +231,11 @@ module hero_fsm_yang (
               proj_req.half_width_px <= 12'd8;
               proj_req.dmg           <= yang_stats.rmb_dmg;
               proj_req.piercing      <= 1'b0;
-            end else if (p2_in.mouse_l && yang.lmb_cd == 12'd0 &&
+            end else if (ml_fall && lmb_armed_r && yang.lmb_cd == 12'd0 &&
                          yang.reload_timer == 12'd0 && yang.ammo > 3'd0) begin
-              // LMB: 新官上任 (begin 0.45s root + warning line -> fire piercing shot)
+              // LMB: 新官上任 (Release-to-Charge! 0.45s root + warning line -> fire piercing shot)
+              lmb_armed_r         <= 1'b0;
+              rmb_armed_r         <= 1'b0;
               charging_r          <= 1'b1;
               charge_ticks_r      <= YANG_LMB_CHARGE_TICKS[4:0];
               charge_dir_r        <= aim_dir32_in;

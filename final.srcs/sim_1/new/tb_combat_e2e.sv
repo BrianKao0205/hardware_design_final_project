@@ -133,12 +133,17 @@ module tb_combat_e2e;
     p2_in.cursor_y = 9'd240;
     step_frames(1);
 
-    // Yang starts LMB charge
+    // Yang starts LMB charge on release!
     p2_in.mouse_l = 1'b1;
     step_frames(1);
+    if (state_pkt.heroes[1].anim_state === ANIM_LMB_CHARGE) begin
+      $display("[FAIL] Yang started charging before LMB release!");
+      errs++;
+    end
     p2_in.mouse_l = 1'b0;
+    step_frames(1);
     if (state_pkt.heroes[1].anim_state !== ANIM_LMB_CHARGE) begin
-      $display("[FAIL] Yang failed to start LMB charge (got %0d)", state_pkt.heroes[1].anim_state);
+      $display("[FAIL] Yang failed to start LMB charge on release (got %0d)", state_pkt.heroes[1].anim_state);
       errs++;
     end
 
@@ -289,14 +294,14 @@ module tb_combat_e2e;
     p1_in.mouse_l = 1'b1;
     step_frames(1);
     p1_in.mouse_l = 1'b0;
-    step_frames(6);
-    if (!state_pkt.minions[1].knocked_up || state_pkt.minions[1].y >= 12'd768 || state_pkt.minions[1].hp >= 12'd800) begin
-      $display("[FAIL] Wang LMB did not knock up minion (ku=%0b y=%0d hp=%0d)",
-               state_pkt.minions[1].knocked_up, state_pkt.minions[1].y, state_pkt.minions[1].hp);
+    step_frames(10);
+    if (!state_pkt.minions[1].knocked_up || state_pkt.minions[1].x < 12'd530 || state_pkt.minions[1].hp >= 12'd800) begin
+      $display("[FAIL] Wang LMB did not knock back + knock up minion (ku=%0b x=%0d y=%0d hp=%0d)",
+               state_pkt.minions[1].knocked_up, state_pkt.minions[1].x, state_pkt.minions[1].y, state_pkt.minions[1].hp);
       errs++;
     end
     u_eng.m_active_r[1]     = 1'b0;
-    step_frames(16); // Let Wang's 20-tick LMB dash finish before Test 5 AA
+    step_frames(14); // Let Wang's LMB dash finish before Test 5 AA
 
     // ------------------------------------------------------------------------
     // Test 5: 2P Nexus Destruction -> PHASE_WIN_1P
