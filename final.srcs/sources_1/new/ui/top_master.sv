@@ -26,10 +26,9 @@ module top_master (
   output logic        jstk_sclk,
   output logic        pmod_tx,
   input  logic        pmod_rx,
-  output logic        audio_mclk,
-  output logic        audio_lrck,
-  output logic        audio_sck,
-  output logic        audio_sdin,
+  output logic        amp_ain,
+  output logic        amp_gain,
+  output logic        amp_shutd_n,
   output logic [3:0]  vga_r,
   output logic [3:0]  vga_g,
   output logic [3:0]  vga_b,
@@ -182,7 +181,7 @@ module top_master (
     .vga_vsync    (vga_vsync)
   );
 
-  // 6. 1P Board UI (7-Seg HP, Status LEDs, Pmod I2S Audio)
+  // 6. 1P Board UI (7-Seg HP, Status LEDs, Pmod AMP2 Audio)
   board_ui #(.IS_SLAVE_2P(1'b0)) u_ui_1p (
     .clk              (clk),
     .rst_n            (rst_n),
@@ -211,10 +210,9 @@ module top_master (
     .seg7_an          (an),
     .seg7_seg         (seg),
     .led              (led),
-    .audio_mclk       (audio_mclk),
-    .audio_lrck       (audio_lrck),
-    .audio_sck        (audio_sck),
-    .audio_sdin       (audio_sdin)
+    .amp_ain          (amp_ain),
+    .amp_gain         (amp_gain),
+    .amp_shutd_n      (amp_shutd_n)
   );
 
 endmodule : top_master

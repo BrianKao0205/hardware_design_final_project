@@ -114,8 +114,7 @@ set_property -dict { PACKAGE_PIN G2   IOSTANDARD LVCMOS33 } [get_ports jstk_sclk
 set_property -dict { PACKAGE_PIN A14  IOSTANDARD LVCMOS33 } [get_ports pmod_tx]
 set_property -dict { PACKAGE_PIN A16  IOSTANDARD LVCMOS33 PULLUP true } [get_ports pmod_rx]
 
-## Pmod Header JC -> Pmod I2S / I2S2 Audio DAC (CS4344, Top Row Pins 1-4)
-set_property -dict { PACKAGE_PIN K17  IOSTANDARD LVCMOS33 } [get_ports audio_mclk]
-set_property -dict { PACKAGE_PIN M18  IOSTANDARD LVCMOS33 } [get_ports audio_lrck]
-set_property -dict { PACKAGE_PIN N17  IOSTANDARD LVCMOS33 } [get_ports audio_sck]
-set_property -dict { PACKAGE_PIN P18  IOSTANDARD LVCMOS33 } [get_ports audio_sdin]
+## Pmod Header JC -> Pmod AMP2 Audio (Top Row Pins 1, 2, 4)
+set_property -dict { PACKAGE_PIN K17  IOSTANDARD LVCMOS33 } [get_ports amp_ain]
+set_property -dict { PACKAGE_PIN M18  IOSTANDARD LVCMOS33 } [get_ports amp_gain]
+set_property -dict { PACKAGE_PIN P18  IOSTANDARD LVCMOS33 } [get_ports amp_shutd_n]

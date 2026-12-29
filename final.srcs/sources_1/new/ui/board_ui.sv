@@ -41,10 +41,9 @@ module board_ui #(
   output logic [3:0]            seg7_an,
   output logic [6:0]            seg7_seg,
   output logic [15:0]           led,
-  output logic                  audio_mclk,
-  output logic                  audio_lrck,
-  output logic                  audio_sck,
-  output logic                  audio_sdin
+  output logic                  amp_ain,
+  output logic                  amp_gain,
+  output logic                  amp_shutd_n
 );
   import game_pkg::*;
 
@@ -105,18 +104,17 @@ module board_ui #(
     .sfx_atk_in   (sfx_attack),
     .sfx_skl_in   (sfx_skill),
     .ui_click_in  (ui_click),
-    .audio_mclk   (audio_mclk),
-    .audio_lrck   (audio_lrck),
-    .audio_sck    (audio_sck),
-    .audio_sdin   (audio_sdin)
+    .pwm_out      (amp_ain)
   );
+
+  assign amp_gain    = 1'b1;  // 6 dB gain
+  assign amp_shutd_n = ~mute_sw;
 
 endmodule : board_ui
 
 // ============================================================================
-// Pure-RTL Chiptune BGM + 16-SFX Synthesizer (48.8 kHz sample / Pmod I2S CS4344)
+// Pure-RTL Chiptune BGM + 16-SFX Synthesizer (48.8 kHz sample / 390 kHz PWM)
 // Voices: Lead pulse + Bass square + LFSR percussion/noise + SFX pitch sweep
-// Output: 25 MHz MCLK, 195.3 kHz LRCK (128x Quad-Speed), Internal SCK=1, 16-bit I2S
 // ============================================================================
 module audio_synth #(
   parameter bit IS_PLAYER_2P = 1'b0
@@ -137,10 +135,7 @@ module audio_synth #(
   input  logic                  sfx_atk_in,
   input  logic                  sfx_skl_in,
   input  logic                  ui_click_in,
-  output logic                  audio_mclk,
-  output logic                  audio_lrck,
-  output logic                  audio_sck,
-  output logic                  audio_sdin
+  output logic                  pwm_out
 );
   import game_pkg::*;
 
@@ -167,8 +162,8 @@ module audio_synth #(
   logic [3:0]  sfx_swp_div_r;
   logic        sfx_noise_r;
   logic [7:0]  sfx_vol_r;
-  logic [7:0]  dac_lvl_r;     // Signed 8-bit PCM (-128..+112) mapped to 16-bit [-0x2000..+0x1C00]
-  logic        audio_sdin_r;
+  logic [7:0]  pwm_cnt_r;
+  logic [7:0]  dac_lvl_r;
 
   // Helper: 11-bit phase inc for MIDI note (freq * 65536 / 48828)
   // 0 = REST
@@ -324,35 +319,11 @@ module audio_synth #(
     if (total_mix_w > 8'd240) total_mix_w = 8'd240;
   end
 
-  // Pmod I2S (CS4344) 16-bit stereo serializer (identical timing to Lab 4 speaker_control):
-  //   - MCLK = samp_div_r[1] (25.0 MHz), LRCK = samp_div_r[8] (195.3125 kHz, MCLK/LRCK = 128)
-  //   - SCK  = 1'b1 (CS4344 Internal Serial Clock Mode -> 32x LRCK, 16-bit Philips I2S)
-  //   - 16-bit signed PCM = {{2{dac_lvl_r[7]}}, dac_lvl_r[7:0], 6'd0} (range [-0x2000, +0x1C00],
-  //     comfortable headphone level matching Lab 4; lower 6 bits are 0 -> tiny 4-bit LUT mux!)
-  logic sdin_w;
-  always_comb begin
-    if (mute) begin
-      sdin_w = 1'b0;
-    end else begin
-      case (samp_div_r[7:4])
-        4'd1, 4'd2, 4'd3: sdin_w = dac_lvl_r[7]; // bits [15:13] (sign-extended)
-        4'd4:             sdin_w = dac_lvl_r[6]; // bit 12
-        4'd5:             sdin_w = dac_lvl_r[5]; // bit 11
-        4'd6:             sdin_w = dac_lvl_r[4]; // bit 10
-        4'd7:             sdin_w = dac_lvl_r[3]; // bit 9
-        4'd8:             sdin_w = dac_lvl_r[2]; // bit 8
-        4'd9:             sdin_w = dac_lvl_r[1]; // bit 7
-        4'd10:            sdin_w = dac_lvl_r[0]; // bit 6
-        default:          sdin_w = 1'b0;         // slot 0 (prev LSB=0) & bits [5:1]=0
-      endcase
-    end
-  end
-
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       samp_div_r     <= 11'd0;
+      pwm_cnt_r      <= 8'd0;
       dac_lvl_r      <= 8'd0;
-      audio_sdin_r   <= 1'b0;
       prev_h0_anim_r <= ANIM_IDLE;
       prev_h1_anim_r <= ANIM_IDLE;
       prev_phase_r   <= PHASE_WAIT;
@@ -375,8 +346,8 @@ module audio_synth #(
       sfx_noise_r    <= 1'b0;
       sfx_vol_r      <= 8'd0;
     end else begin
-      samp_div_r   <= samp_div_r + 11'd1;
-      audio_sdin_r <= sdin_w;
+      samp_div_r <= samp_div_r + 11'd1;
+      pwm_cnt_r  <= pwm_cnt_r  + 8'd1;
 
       // Priority SFX trigger detection (100 MHz edge detect across both Master & Slave!)
       if (prev_phase_r == PHASE_WAIT && game_phase == PHASE_PLAY) begin
@@ -439,9 +410,7 @@ module audio_synth #(
         lead_ph_r <= lead_ph_r + {5'd0, lead_inc_w};
         bass_ph_r <= bass_ph_r + {5'd0, bass_inc_w};
         sfx_ph_r  <= sfx_ph_r  + {4'd0, sfx_inc_r};
-        // Updated at samp_div_r == 2047 (exact LRCK 511->0 frame boundary):
-        // Flipping MSB converts unsigned 0..240 -> signed -128..+112 with 0 adders!
-        dac_lvl_r <= mute ? 8'd0 : {~total_mix_w[7], total_mix_w[6:0]};
+        dac_lvl_r <= total_mix_w;
 
         if (step_cnt_r >= 13'd5279) begin
           step_cnt_r <= 13'd0;
@@ -466,9 +435,6 @@ module audio_synth #(
     end
   end
 
-  assign audio_mclk = samp_div_r[1];
-  assign audio_lrck = samp_div_r[8];
-  assign audio_sck  = 1'b1; // CS4344 internal serial clock mode (matches Lab 4 speaker_control)
-  assign audio_sdin = audio_sdin_r;
+  assign pwm_out = (!mute) && (pwm_cnt_r < dac_lvl_r);
 
 endmodule : audio_synth
